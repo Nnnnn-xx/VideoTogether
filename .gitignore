@@ -4,4 +4,4 @@ node_modules
 chrome.zip
 xcuserdata/
 *.zip
-.claude
+.claude.codegraph/
