@@ -1501,6 +1501,11 @@ async function clearRoomChatHistory(roomId) {
                             sendBtn.style.display = 'inline-block';
                             msgInput.classList.add("expand");
                             if (chatHistoryEl && chatHistoryEl.children.length > 0) chatHistoryEl.classList.add('show');
+                            // 展开时立即隐藏所有气泡
+                            const bubblesContainer = wrapper.getElementById('bubbles-container');
+                            if (bubblesContainer) {
+                                bubblesContainer.innerHTML = '';
+                            }
                         }
                         expanded = !expanded;
                     }
@@ -1532,8 +1537,10 @@ async function clearRoomChatHistory(roomId) {
                         // 渲染到 UI
                         if (chatHistoryEl) {
                             renderChatMessage(chatHistoryEl, parsed.sender, parsed.content, isSelf);
-                            // 显示聊天记录区域
-                            chatHistoryEl.classList.add('show');
+                            // 显示聊天记录区域（仅当展开时）
+                            if (expanded) {
+                                chatHistoryEl.classList.add('show');
+                            }
                         }
 
                         // 气泡通知（仅接收方，全屏面板收起时显示）

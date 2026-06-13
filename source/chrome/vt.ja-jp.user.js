@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Together 一起看视频
 // @namespace    https://2gether.video/
-// @version      1777094322
+// @version      1781333684
 // @description  Watch video together 一起看视频
 // @author       maggch@outlook.com
 // @match        *://*/*
@@ -2039,6 +2039,11 @@ async function clearRoomChatHistory(roomId) {
                             sendBtn.style.display = 'inline-block';
                             msgInput.classList.add("expand");
                             if (chatHistoryEl && chatHistoryEl.children.length > 0) chatHistoryEl.classList.add('show');
+                            // 展开时立即隐藏所有气泡
+                            const bubblesContainer = wrapper.getElementById('bubbles-container');
+                            if (bubblesContainer) {
+                                bubblesContainer.innerHTML = '';
+                            }
                         }
                         expanded = !expanded;
                     }
@@ -2070,8 +2075,10 @@ async function clearRoomChatHistory(roomId) {
                         // 渲染到 UI
                         if (chatHistoryEl) {
                             renderChatMessage(chatHistoryEl, parsed.sender, parsed.content, isSelf);
-                            // 显示聊天记录区域
-                            chatHistoryEl.classList.add('show');
+                            // 显示聊天记录区域（仅当展开时）
+                            if (expanded) {
+                                chatHistoryEl.classList.add('show');
+                            }
                         }
 
                         // 气泡通知（仅接收方，全屏面板收起时显示）
@@ -3912,7 +3919,7 @@ async function clearRoomChatHistory(roomId) {
 
             this.activatedVideo = undefined;
             this.tempUser = generateTempUserId();
-            this.version = '1777094322';
+            this.version = '1781333684';
             this.isMain = (window.self == window.top);
             this.UserId = undefined;
 
