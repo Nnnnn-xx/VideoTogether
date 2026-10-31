@@ -158,6 +158,11 @@
         return getVideoTogetherStorage('EnableTextMessage', true);
     }
 
+    // TTS 开关（默认关闭）。未开启时既不朗读，也不显示任何语音相关提示
+    function isTtsEnabled() {
+        return getVideoTogetherStorage('PublicEnableTTS', false) === true;
+    }
+
     function getEnableMiniBar() {
         return getVideoTogetherStorage('EnableMiniBar', true);
     }
@@ -637,7 +642,8 @@
             }
             if (data['method'] == 'send_txtmsg' && getEnableTextMessage()) {
                 const isSelf = data['data'].id == extension.currentSendingMsgId;
-                if (!isSelf) {
+                // TTS 未开启时不提示「修改语音包」，避免被误认为语音消息
+                if (!isSelf && isTtsEnabled()) {
                     popupError("{$new_message_change_voice$}");
                 }
                 sendMessageToTop(MessageType.GotTxtMsg, { id: data['data'].id, msg: data['data'].msg });
