@@ -1263,13 +1263,28 @@ function getStorage() {
     };
 }
 
-async function getNickname() {
-    const storage = getStorage();
-    if (storage) {
-        const result = await storage.get("ChatNickname");
-        return result && result.ChatNickname ? result.ChatNickname : "匿名用户";
+// 昵称是全局唯一的（不区分房间）。写入必须走 VideoTogetherStorage + SetStorageValue，
+// 且 key 需要以 Public 开头，扩展端才会放行并纳入同步表。
+const NICKNAME_STORAGE_KEY = "PublicChatNickname";
+const DEFAULT_NICKNAME = "匿名用户";
+
+function getNickname() {
+    const saved = getVideoTogetherStorage(NICKNAME_STORAGE_KEY, "");
+    if (typeof saved === "string" && saved.trim()) {
+        return saved.trim();
     }
-    return "匿名用户";
+    return DEFAULT_NICKNAME;
+}
+
+function setNickname(nickname) {
+    const value = (nickname || "").trim() || DEFAULT_NICKNAME;
+    try {
+        if (window.VideoTogetherStorage) {
+            window.VideoTogetherStorage[NICKNAME_STORAGE_KEY] = value;
+        }
+        sendMessageToTop(MessageType.SetStorageValue, { key: NICKNAME_STORAGE_KEY, value: value });
+    } catch { }
+    return value;
 }
 
 async function getChatHistory() {
@@ -2108,33 +2123,6 @@ async function clearRoomChatHistory(roomId) {
         initNicknameDropdown() {
             if (!this.wrapper) return;
 
-            // Use window.getGM if available, otherwise fall back to browser.storage.local or GM
-            console.log("initNicknameDropdown checking storage:");
-            console.log("  window.getGM exists:", !!window.getGM);
-            console.log("  browser exists:", typeof browser !== 'undefined');
-
-            let storage = null;
-            if (window.getGM) {
-                storage = window.getGM();
-            } else if (typeof browser !== 'undefined' && browser && browser.storage && browser.storage.local) {
-                storage = browser.storage.local;
-            } else if (typeof GM !== 'undefined') {
-                storage = GM;
-            } else {
-                // Fallback to localStorage
-                storage = {
-                    get: async (key) => {
-                        const value = localStorage.getItem(key);
-                        return value ? JSON.parse(value) : null;
-                    },
-                    set: async (key, value) => {
-                        localStorage.setItem(key, JSON.stringify(value));
-                    }
-                };
-            }
-
-            console.log("initNicknameDropdown storage:", storage);
-
             const nicknameBtn = this.wrapper.querySelector("#nicknameBtn");
             const nicknameText = this.wrapper.querySelector("#nicknameText");
             const nicknameEditRow = this.wrapper.querySelector("#nicknameEditRow");
@@ -2144,20 +2132,14 @@ async function clearRoomChatHistory(roomId) {
 
             if (!nicknameBtn || !nicknameEditRow) return;
 
-            // Load saved nickname
-            if (storage) {
-                storage.get("ChatNickname").then(result => {
-                    if (result && result.ChatNickname) {
-                        nicknameText.textContent = result.ChatNickname;
-                    }
-                });
-            }
+            // 载入已保存的昵称（全局唯一，与房间无关）
+            nicknameText.textContent = getNickname();
 
             // Click nickname button to show edit row
             nicknameBtn.addEventListener("click", () => {
                 nicknameEditRow.style.display = nicknameEditRow.style.display === "none" ? "flex" : "none";
                 if (nicknameEditRow.style.display === "flex") {
-                    nicknameInput.value = nicknameText.textContent === "匿名用户" ? "" : nicknameText.textContent;
+                    nicknameInput.value = nicknameText.textContent === DEFAULT_NICKNAME ? "" : nicknameText.textContent;
                     nicknameInput.focus();
                 }
             });
@@ -2168,13 +2150,8 @@ async function clearRoomChatHistory(roomId) {
             });
 
             // Save nickname
-            saveNicknameBtn.addEventListener("click", async () => {
-                const newNickname = nicknameInput.value.trim() || "匿名用户";
-                console.log("Saving nickname:", newNickname, "storage:", storage);
-                if (storage) {
-                    await storage.set("ChatNickname", { ChatNickname: newNickname });
-                    console.log("Nickname saved successfully");
-                }
+            saveNicknameBtn.addEventListener("click", () => {
+                const newNickname = setNickname(nicknameInput.value);
                 nicknameText.textContent = newNickname;
                 nicknameEditRow.style.display = "none";
             });
@@ -2185,6 +2162,15 @@ async function clearRoomChatHistory(roomId) {
                     saveNicknameBtn.click();
                 }
             });
+        }
+
+        // 昵称是全局的。面板可能在存储同步到达之前就创建好了，同步到达后刷新一次显示
+        refreshNickname() {
+            if (!this.wrapper) return;
+            const nicknameText = this.wrapper.querySelector("#nicknameText");
+            if (nicknameText) {
+                nicknameText.textContent = getNickname();
+            }
         }
 
         enableSpeechSynthesis() {
@@ -3244,6 +3230,11 @@ async function clearRoomChatHistory(roomId) {
                     try {
                         if (data.PublicMessageVoice != null && windowPannel && windowPannel.voiceSelect) {
                             windowPannel.voiceSelect.value = data.PublicMessageVoice;
+                        }
+                    } catch { };
+                    try {
+                        if (windowPannel && windowPannel.refreshNickname) {
+                            windowPannel.refreshNickname();
                         }
                     } catch { };
                     if (window.videoTogetherFlyPannel && !window.videoTogetherFlyPannel.disableDefaultSize && firstSync) {
