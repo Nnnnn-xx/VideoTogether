@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Together 一起看视频
 // @namespace    https://videotogether.github.io/
-// @version      1777012988
+// @version      1793524417
 // @description  Watch video together 一起看视频
 // @author       maggch@outlook.com
 // @match        *://*/*
@@ -32,7 +32,7 @@
         return;
     }
 
-    let version = '1777012988'
+    let version = '1793524417'
     let type = 'Firefox'
     function getBrowser() {
         switch (type) {
@@ -48,6 +48,16 @@
     let isUserscript = (type == "userscript");
     let websiteGM = {};
     let extensionGM = {};
+    // 扩展被重新加载/更新后，老页面里的 content script 会失去上下文，
+    // 任何 chrome.* 调用都会抛 "Extension context invalidated"。这不是业务错误，
+    // 吞掉即可，否则每次重载扩展，旧标签页控制台都会刷一串 unhandled rejection。
+    function isContextInvalidated(e) {
+        try {
+            return !!(e && typeof e.message === "string" && e.message.indexOf("Extension context invalidated") !== -1);
+        } catch {
+            return false;
+        }
+    }
 
     function getGM() {
         if (type == "website" || type == "website_debug") {
@@ -76,6 +86,12 @@
             return JSON.parse(localStorage.getItem(key));
         }
 
+        getGM().removeValues = async (keyList) => {
+            for (let i = 0; i < keyList.length; i++) {
+                localStorage.removeItem(keyList[i]);
+            }
+        }
+
         getGM().getTab = async () => {
             let tab = sessionStorage.getItem('VideoTogetherTab');
             return tab == null ? {} : JSON.parse(tab);
@@ -101,6 +117,7 @@
     }
     if (type == "Chrome" || type == "Safari" || type == "Firefox") {
         getGM().setValue = async (key, value) => {
+            try {
             return await new Promise((resolve, reject) => {
                 try {
                     let item = {};
@@ -109,22 +126,51 @@
                         resolve();
                     });
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
             })
+            } catch (e) {
+                if (isContextInvalidated(e)) return undefined;
+                throw e;
+            }
         }
         getGM().getValue = async (key) => {
+            try {
             return await new Promise((resolve, reject) => {
                 try {
                     getBrowser().storage.local.get([key], function (result) {
                         resolve(result[key]);
                     });
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
 
             })
+            } catch (e) {
+                if (isContextInvalidated(e)) return undefined;
+                throw e;
+            }
         }
+        getGM().removeValues = async (keyList) => {
+            try {
+                return await new Promise((resolve, reject) => {
+                    try {
+                        getBrowser().storage.local.remove(keyList, function () {
+                            resolve();
+                        });
+                    } catch (e) {
+                        if (isContextInvalidated(e)) { resolve(undefined); return; }
+                        reject(e);
+                    }
+                })
+            } catch (e) {
+                if (isContextInvalidated(e)) return undefined;
+                throw e;
+            }
+        }
+
         getGM().getTab = async () => {
             return await new Promise((resolve, reject) => {
                 try {
@@ -132,6 +178,7 @@
                         resolve(response);
                     })
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
 
@@ -144,6 +191,7 @@
                         resolve(response);
                     })
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
             })
@@ -204,6 +252,32 @@
         let keys = new Set(JSON.parse(keysStr));
         keys.add(key);
         await getGM().setValue("VideoTogetherKeys", JSON.stringify(Array.from(keys)));
+    }
+
+    // 键只在登记表里才允许删：登记表是 glue 自己的索引，删漏了会在下一次全量重推时复活
+    async function RemoveKeys(keyList) {
+        let keysStr = await getGM().getValue("VideoTogetherKeys");
+        let registered;
+        try {
+            registered = new Set(JSON.parse(keysStr));
+        } catch (e) {
+            registered = new Set();
+        }
+        let removed = [];
+        for (let i = 0; i < keyList.length; i++) {
+            if (registered.has(keyList[i])) {
+                registered.delete(keyList[i]);
+                removed.push(keyList[i]);
+            }
+        }
+        if (removed.length === 0) {
+            return;
+        }
+        await getGM().removeValues(removed);
+        await getGM().setValue("VideoTogetherKeys", JSON.stringify(Array.from(registered)));
+        for (let i = 0; i < removed.length; i++) {
+            PostSingleStorageKey(removed[i], undefined);
+        }
     }
 
     async function GetKeys() {
@@ -348,6 +422,7 @@
                         || isDevelopment) {
                         getGM().setValue(e.data.data.key, e.data.data.value)
                         AppendKey(e.data.data.key);
+                        PostSingleStorageKey(e.data.data.key, e.data.data.value);
                         break;
                     } else {
                         console.error("permission error", e.data);
@@ -360,6 +435,24 @@
                 }
                 case 18: {
                     await SetTabStorage(e.data.data);
+                    break;
+                }
+                case 25: {
+                    // 页面起来后主动索取存储：此刻它的 message 监听已经就绪，不会再丢
+                    PostStorage();
+                    break;
+                }
+                case 34: {
+                    // 页面要求回收一批废弃的存储键（聊天分片压缩时腾空的槽），只放行本扩展的聊天命名空间
+                    const askedKeys = (e.data.data && Array.isArray(e.data.data.keys)) ? e.data.data.keys : [];
+                    const removableKeys = askedKeys.filter(k => typeof k === "string" && k.indexOf("PublicChatHistory") === 0);
+                    if (removableKeys.length !== askedKeys.length) {
+                        console.error("permission error", e.data);
+                        break;
+                    }
+                    try {
+                        await RemoveKeys(removableKeys);
+                    } catch (err) { }
                     break;
                 }
                 case 2001: {
@@ -475,6 +568,19 @@
 
     let isMain = window.self == window.top;
 
+    // 只推送单个 key 的增量消息：避免每次 setValue 后全量重发所有 key 与整段聊天历史
+    function PostSingleStorageKey(key, value) {
+        try {
+            const data = {};
+            data[key] = value;
+            window.postMessage({
+                source: "VideoTogether",
+                type: 16,
+                data: data
+            }, "*");
+        } catch { }
+    }
+
     async function PostStorage() {
         try {
             let keys = await GetKeys();
@@ -505,10 +611,13 @@
         } catch { }
     }
 
+    // 写路径已经有增量推送（PostSingleStorageKey），这里只做兜底，不需要每秒轮询
+    const STORAGE_SYNC_INTERVAL_MS = 30000;
+
     PostStorage();
     setInterval(() => {
         PostStorage();
-    }, 1000);
+    }, STORAGE_SYNC_INTERVAL_MS);
 
     function insertJs(url) {
         let script = document.createElement('script');
@@ -521,44 +630,65 @@
     wrapper.innerHTML = `<div id="videoTogetherLoading">
     <div id="videoTogetherLoadingwrap">
         <img style="display: inline;" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAMAAAAoLQ9TAAAABGdBTUEAALGPC/xhBQAAACBjSFJNAAB6JgAAgIQAAPoAAACA6AAAdTAAAOpgAAA6mAAAF3CculE8AAACrFBMVEXg9b7e87jd87jd9Lnd9Lre9Lng9b/j98jm98vs99fy9ubu89/e1sfJqKnFnqLGoaXf9Lvd87Xe87fd8rfV67Ti9sbk98nm9sze48TX3rjU1rTKr6jFnaLe9Lfe87Xe9LjV7LPN4q3g78PJuqfQ1a7OzarIsabEnaHi9sXd8rvd8rbd87axx4u70Jrl+cvm+szQxq25lZTR1a7KvaXFo6LFnaHEnKHd6r3Y57TZ7bLb8bTZ7rKMomClun/k+MrOx6yue4PIvqfP06vLv6fFoqLEnKDT27DS3a3W6K7Y7bDT6auNq2eYn3KqlYShYXTOwLDAzZ7MyanKtqbEoaHDm6DDm5/R2K3Q2KzT4q3W6a7P3amUhWp7SEuMc2rSyri3zJe0xpPV17TKuqbGrqLEnqDQ2K3O06rP0arR2qzJx6GZX160j4rP1LOiuH2GnVzS3rXb47zQ063OzanHr6PDnaDMxajIsaXLwKfEt5y6mI/GyqSClVZzi0bDzp+8nY/d6L/X4rbQ1qzMyKjEqKHFpqLFpaLGqaO2p5KCjlZ5jky8z5izjoOaXmLc5r3Z57jU4K7S3K3NyqnBm56Mg2KTmWnM0KmwhH2IOUunfXnh8cXe8b7Z7LPV4rDBmZ3Cmp+6mZWkk32/qZihbG97P0OdinXQ3rTk+Mjf9L/d8rja6ri9lpqnh4qhgoWyk5Kmd3qmfHW3oou2vZGKpmaUrXDg9MPf9L3e876yj5Ori42Mc3aDbG6MYmyifXfHyaPU3rHH0aKDlVhkejW70Zbf9bze87be87ng9cCLcnWQd3qEbG9/ZmmBXmSflYS4u5ra5Lnd6r7U5ba2ypPB153c87re9b2Ba22EbW+AamyDb3CNgXmxsZng7sTj9sjk98rk+Mng9cHe9Lze9Lrd87n////PlyWlAAAAAWJLR0TjsQauigAAAAlwSFlzAAAOxAAADsQBlSsOGwAAAAd0SU1FB+YGGQYXBzHy0g0AAAEbSURBVBjTARAB7/4AAAECAwQFBgcICQoLDA0ODwAQEREREhMUFRYXGBkaGxwOAAYdHhEfICEWFiIjJCUmDicAKCkqKx8sLS4vMDEyMzQ1NgA3ODk6Ozw9Pj9AQUJDRDVFAEZHSElKS0xNTk9QUVJTVFUAVldYWVpbXF1eX2BhYmNkVABlZmdoaWprbG1ub3BxcnN0AEJ1dnd4eXp7fH1+f4CBgoMAc4QnhYaHiImKi4yNjo+QkQBFVFU2kpOUlZaXmJmam5ucAFRVnZ6foKGio6SlpqeoE6kAVaqrrK2ur7CxsrO0tQEDtgC3uLm6u7y9vr/AwcLDxMXGAMfIycrLzM3Oz9DR0tMdAdQA1da619jZ2tvc3d7f4OEB4iRLaea64H7qAAAAJXRFWHRkYXRlOmNyZWF0ZQAyMDIyLTA2LTI1VDA2OjIzOjAyKzAwOjAwlVQlhgAAACV0RVh0ZGF0ZTptb2RpZnkAMjAyMi0wNi0yNVQwNjoyMzowMiswMDowMOQJnToAAAAgdEVYdHNvZnR3YXJlAGh0dHBzOi8vaW1hZ2VtYWdpY2sub3JnvM8dnQAAABh0RVh0VGh1bWI6OkRvY3VtZW50OjpQYWdlcwAxp/+7LwAAABh0RVh0VGh1bWI6OkltYWdlOjpIZWlnaHQAMTkyQF1xVQAAABd0RVh0VGh1bWI6OkltYWdlOjpXaWR0aAAxOTLTrCEIAAAAGXRFWHRUaHVtYjo6TWltZXR5cGUAaW1hZ2UvcG5nP7JWTgAAABd0RVh0VGh1bWI6Ok1UaW1lADE2NTYxMzgxODJHYkS0AAAAD3RFWHRUaHVtYjo6U2l6ZQAwQkKUoj7sAAAAVnRFWHRUaHVtYjo6VVJJAGZpbGU6Ly8vbW50bG9nL2Zhdmljb25zLzIwMjItMDYtMjUvNGU5YzJlYjRjNmRhMjIwZDgzYjcyOTYxZmI1ZTJiY2UuaWNvLnBuZ7tNVVEAAAAASUVORK5CYII=">
-        <a target="_blank" href="http://videotogether.github.io/guide/qa.html">loading ...</a>
+        <a target="_blank" rel="noopener noreferrer" href="http://videotogether.github.io/guide/qa.html">loading ...</a>
     </div>
 </div>
 
 <style>
+    :host {
+        all: initial;
+        color-scheme: dark;
+        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+
+    /* 与主面板同一套深色玻璃质感 */
     #videoTogetherLoading {
         touch-action: none;
-        height: 50px;
-        border: 1px solid #c9c8c8;
-        background: #ffffff;
-        color: #212529;
         display: flex;
         align-items: center;
-        z-index: 2147483646;
         position: fixed;
         bottom: 15px;
         right: 15px;
         width: 250px;
+        height: 52px;
+        z-index: 2147483646;
         text-align: center;
-        box-shadow: 0 3px 6px -4px #0000001f, 0 6px 16px #00000014, 0 9px 28px 8px #0000000d;
-        border-radius: 5px;
+        color: #312e81;
+        background: rgba(255, 255, 255, 0.96);
+        border: 1px solid rgba(30, 27, 75, 0.10);
+        border-radius: 14px;
+        box-shadow: 0 12px 32px rgba(30, 27, 75, 0.16), 0 2px 6px rgba(30, 27, 75, 0.08);
+        backdrop-filter: blur(18px) saturate(140%);
+        -webkit-backdrop-filter: blur(18px) saturate(140%);
     }
+
     #videoTogetherLoadingwrap {
-        width: 100%;
         display: flex;
         align-items: center;
         justify-content: center;
+        gap: 10px;
+        width: 100%;
+        padding: 0 12px;
     }
+
     #videoTogetherLoadingwrap img {
-        margin-right: 12px;
+        width: 18px;
+        height: 18px;
+        margin: 0;
+        border-radius: 5px;
     }
+
     #videoTogetherLoadingwrap a {
-        color: #212529;
+        font-size: 13px;
+        font-weight: 500;
+        color: #565a75;
         text-decoration: none;
+        letter-spacing: 0.01em;
+        transition: color 0.18s ease;
     }
+
     #videoTogetherLoadingwrap a:hover {
-        color: #1890ff;
-        text-decoration: underline;
+        color: #312e81;
     }
 </style>
 `;
@@ -568,6 +698,11 @@
 
     if (isExtension) {
         script.src = getBrowser().runtime.getURL(`vt.${language}.user.js`);
+        // vt.js 的 message 监听是在模块末尾才注册的，而首次 PostStorage() 在本文件加载时就发出，
+        // 消息会早于监听被丢掉，昵称只能等兜底轮询才刷新出来。脚本执行完补推一次即可对齐时序。
+        script.onload = () => {
+            PostStorage();
+        };
         (document.body || document.documentElement).appendChild(script);
     }
 

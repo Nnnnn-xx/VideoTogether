@@ -2,6 +2,7 @@ from copy import deepcopy
 import sys
 from pathlib import Path
 import os
+import re
 import json
 import pathlib
 import shutil
@@ -29,6 +30,8 @@ languages = {
 }
 
 usedLocalizationKeys = {}
+requestedLocalizationKeys = {}
+LOCALIZATION_TOKEN = re.compile(r"\{\$([^$]+?)\$\}")
 
 timestamp_str = str(int(time()))
 
@@ -50,6 +53,19 @@ def isChanged(path, content: str):
     return False
 
 
+def failOnMissingLocalizationKeys():
+    missingAny = False
+    for lan in languages:
+        with open(rootPath.joinpath(languages[lan]), encoding="utf-8") as f:
+            strings = json.load(f)
+        missing = sorted([k for k in requestedLocalizationKeys if k not in strings])
+        if missing:
+            missingAny = True
+            print("MISSING keys in {}: {}".format(lan, missing))
+    if missingAny:
+        sys.exit("Build failed: 有 {$key$} 在本地化文件里没有定义（见上）")
+
+
 def outputUnusedLocalizationKeys():
     for lan in usedLocalizationKeys:
         unusedKeys = []
@@ -69,6 +85,10 @@ def compile(sourceSubDir, extension, rawFilename, subNameList: list, content):
     if os.path.exists(Path(sourceSubDir).joinpath("vt_source.json")):
         with open(Path(sourceSubDir).joinpath("vt_source.json"), encoding="utf-8") as f:
             vtSourceConfig = json.load(f)
+
+    # 先登记本文件引用的 key（含内联组件的文件也要算），再决定替换路径
+    for key in LOCALIZATION_TOKEN.findall(content):
+        requestedLocalizationKeys[key] = True
 
     if r"{{{" not in content:
         if "$}" in content:
@@ -273,4 +293,5 @@ if __name__ == "__main__":
         ),
     )
 
+    failOnMissingLocalizationKeys()
     outputUnusedLocalizationKeys()

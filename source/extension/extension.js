@@ -48,6 +48,16 @@
     let isUserscript = (type == "userscript");
     let websiteGM = {};
     let extensionGM = {};
+    // 扩展被重新加载/更新后，老页面里的 content script 会失去上下文，
+    // 任何 chrome.* 调用都会抛 "Extension context invalidated"。这不是业务错误，
+    // 吞掉即可，否则每次重载扩展，旧标签页控制台都会刷一串 unhandled rejection。
+    function isContextInvalidated(e) {
+        try {
+            return !!(e && typeof e.message === "string" && e.message.indexOf("Extension context invalidated") !== -1);
+        } catch {
+            return false;
+        }
+    }
 
     function getGM() {
         if (type == "website" || type == "website_debug") {
@@ -76,6 +86,12 @@
             return JSON.parse(localStorage.getItem(key));
         }
 
+        getGM().removeValues = async (keyList) => {
+            for (let i = 0; i < keyList.length; i++) {
+                localStorage.removeItem(keyList[i]);
+            }
+        }
+
         getGM().getTab = async () => {
             let tab = sessionStorage.getItem('VideoTogetherTab');
             return tab == null ? {} : JSON.parse(tab);
@@ -101,6 +117,7 @@
     }
     if (type == "Chrome" || type == "Safari" || type == "Firefox") {
         getGM().setValue = async (key, value) => {
+            try {
             return await new Promise((resolve, reject) => {
                 try {
                     let item = {};
@@ -109,22 +126,51 @@
                         resolve();
                     });
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
             })
+            } catch (e) {
+                if (isContextInvalidated(e)) return undefined;
+                throw e;
+            }
         }
         getGM().getValue = async (key) => {
+            try {
             return await new Promise((resolve, reject) => {
                 try {
                     getBrowser().storage.local.get([key], function (result) {
                         resolve(result[key]);
                     });
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
 
             })
+            } catch (e) {
+                if (isContextInvalidated(e)) return undefined;
+                throw e;
+            }
         }
+        getGM().removeValues = async (keyList) => {
+            try {
+                return await new Promise((resolve, reject) => {
+                    try {
+                        getBrowser().storage.local.remove(keyList, function () {
+                            resolve();
+                        });
+                    } catch (e) {
+                        if (isContextInvalidated(e)) { resolve(undefined); return; }
+                        reject(e);
+                    }
+                })
+            } catch (e) {
+                if (isContextInvalidated(e)) return undefined;
+                throw e;
+            }
+        }
+
         getGM().getTab = async () => {
             return await new Promise((resolve, reject) => {
                 try {
@@ -132,6 +178,7 @@
                         resolve(response);
                     })
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
 
@@ -144,6 +191,7 @@
                         resolve(response);
                     })
                 } catch (e) {
+                    if (isContextInvalidated(e)) { resolve(undefined); return; }
                     reject(e);
                 }
             })
@@ -204,6 +252,32 @@
         let keys = new Set(JSON.parse(keysStr));
         keys.add(key);
         await getGM().setValue("VideoTogetherKeys", JSON.stringify(Array.from(keys)));
+    }
+
+    // 键只在登记表里才允许删：登记表是 glue 自己的索引，删漏了会在下一次全量重推时复活
+    async function RemoveKeys(keyList) {
+        let keysStr = await getGM().getValue("VideoTogetherKeys");
+        let registered;
+        try {
+            registered = new Set(JSON.parse(keysStr));
+        } catch (e) {
+            registered = new Set();
+        }
+        let removed = [];
+        for (let i = 0; i < keyList.length; i++) {
+            if (registered.has(keyList[i])) {
+                registered.delete(keyList[i]);
+                removed.push(keyList[i]);
+            }
+        }
+        if (removed.length === 0) {
+            return;
+        }
+        await getGM().removeValues(removed);
+        await getGM().setValue("VideoTogetherKeys", JSON.stringify(Array.from(registered)));
+        for (let i = 0; i < removed.length; i++) {
+            PostSingleStorageKey(removed[i], undefined);
+        }
     }
 
     async function GetKeys() {
@@ -348,6 +422,7 @@
                         || isDevelopment) {
                         getGM().setValue(e.data.data.key, e.data.data.value)
                         AppendKey(e.data.data.key);
+                        PostSingleStorageKey(e.data.data.key, e.data.data.value);
                         break;
                     } else {
                         console.error("permission error", e.data);
@@ -360,6 +435,24 @@
                 }
                 case 18: {
                     await SetTabStorage(e.data.data);
+                    break;
+                }
+                case 25: {
+                    // 页面起来后主动索取存储：此刻它的 message 监听已经就绪，不会再丢
+                    PostStorage();
+                    break;
+                }
+                case 34: {
+                    // 页面要求回收一批废弃的存储键（聊天分片压缩时腾空的槽），只放行本扩展的聊天命名空间
+                    const askedKeys = (e.data.data && Array.isArray(e.data.data.keys)) ? e.data.data.keys : [];
+                    const removableKeys = askedKeys.filter(k => typeof k === "string" && k.indexOf("PublicChatHistory") === 0);
+                    if (removableKeys.length !== askedKeys.length) {
+                        console.error("permission error", e.data);
+                        break;
+                    }
+                    try {
+                        await RemoveKeys(removableKeys);
+                    } catch (err) { }
                     break;
                 }
                 case 2001: {
@@ -475,6 +568,19 @@
 
     let isMain = window.self == window.top;
 
+    // 只推送单个 key 的增量消息：避免每次 setValue 后全量重发所有 key 与整段聊天历史
+    function PostSingleStorageKey(key, value) {
+        try {
+            const data = {};
+            data[key] = value;
+            window.postMessage({
+                source: "VideoTogether",
+                type: 16,
+                data: data
+            }, "*");
+        } catch { }
+    }
+
     async function PostStorage() {
         try {
             let keys = await GetKeys();
@@ -505,10 +611,13 @@
         } catch { }
     }
 
+    // 写路径已经有增量推送（PostSingleStorageKey），这里只做兜底，不需要每秒轮询
+    const STORAGE_SYNC_INTERVAL_MS = 30000;
+
     PostStorage();
     setInterval(() => {
         PostStorage();
-    }, 1000);
+    }, STORAGE_SYNC_INTERVAL_MS);
 
     function insertJs(url) {
         let script = document.createElement('script');
@@ -525,6 +634,11 @@
 
     if (isExtension) {
         script.src = getBrowser().runtime.getURL(`vt.${language}.user.js`);
+        // vt.js 的 message 监听是在模块末尾才注册的，而首次 PostStorage() 在本文件加载时就发出，
+        // 消息会早于监听被丢掉，昵称只能等兜底轮询才刷新出来。脚本执行完补推一次即可对齐时序。
+        script.onload = () => {
+            PostStorage();
+        };
         (document.body || document.documentElement).appendChild(script);
     }
 

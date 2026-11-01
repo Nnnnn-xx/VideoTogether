@@ -5,3 +5,4 @@ chrome.zip
 xcuserdata/
 *.zip
 .claude.codegraph/
+__pycache__/

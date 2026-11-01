@@ -5,84 +5,162 @@
     <meta charset="utf-8">
 </head>
 
-<body style="width: 200px;">
-
-    <p id="refreshAfterChange" style="font-size: 15px;text-align:center;" class="switch_label"></p>
-    <div style="display: flex; justify-content: center;align-items: center; ">
-        <p id="status" style="font-size: 15px;text-align:center;display:inline;margin-right: 30px;"
-            class="switch_label"></p>
-
-        <label class="switch">
-            <input id="extensionSwitch" type="checkbox">
-            <span class="slider round"></span>
-        </label>
-
-    </div>
+<body>
+    <main class="card">
+        <header class="head">
+            <span class="dot" aria-hidden="true"></span>
+            <span class="brand">VideoTogether</span>
+        </header>
+        <div class="row">
+            <p id="status" class="status"></p>
+            <label class="switch">
+                <input id="extensionSwitch" type="checkbox" aria-label="VideoTogether">
+                <span class="slider round"></span>
+            </label>
+        </div>
+        <p id="refreshAfterChange" class="hint"></p>
+    </main>
 
     <script src="./popup.js">
     </script>
     <style>
-        /* The switch - the box around the slider */
+        :root {
+            color-scheme: dark;
+            --vt-surface: #ffffff;
+            --vt-surface-2: rgba(30, 27, 75, 0.06);
+            --vt-border: rgba(30, 27, 75, 0.10);
+            --vt-fg: #312e81;
+            --vt-fg-muted: #565a75;
+            --vt-fg-dim: #9a9cb5;
+            --vt-accent: #4f46e5;
+            --vt-success: #10b981;
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            width: 232px;
+            margin: 0;
+            padding: 12px;
+            font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            font-size: 13px;
+            line-height: 1.5;
+            color: var(--vt-fg);
+            background: #fafbff;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        .card {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            padding: 14px;
+            background: var(--vt-surface);
+            border: 1px solid var(--vt-border);
+            border-radius: 16px;
+            box-shadow: 0 10px 28px rgba(30, 27, 75, 0.12);
+        }
+
+        .head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid var(--vt-border);
+        }
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--vt-accent);
+            box-shadow: 0 0 0 3px rgba(30, 27, 75, 0.10);
+        }
+
+        .brand {
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+        }
+
+        .row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .status {
+            margin: 0;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .hint {
+            margin: 0;
+            font-size: 11px;
+            color: var(--vt-fg-dim);
+            line-height: 1.45;
+        }
+
+        /* 开关：与面板同一套配色 */
         .switch {
             position: relative;
             display: inline-block;
-            width: 60px;
-            height: 34px;
+            flex-shrink: 0;
+            width: 46px;
+            height: 26px;
         }
 
-        /* Hide default HTML checkbox */
         .switch input {
             opacity: 0;
             width: 0;
             height: 0;
         }
 
-        /* The slider */
         .slider {
             position: absolute;
+            inset: 0;
             cursor: pointer;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background-color: #ccc;
-            -webkit-transition: .4s;
-            transition: .4s;
+            background-color: var(--vt-surface-2);
+            border: 1px solid var(--vt-border);
+            border-radius: 999px;
+            transition: background-color 0.2s ease, border-color 0.2s ease;
         }
 
         .slider:before {
             position: absolute;
             content: "";
-            height: 26px;
-            width: 26px;
-            left: 4px;
-            bottom: 4px;
-            background-color: white;
-            -webkit-transition: .4s;
-            transition: .4s;
-        }
-
-        input:checked+.slider {
-            background-color: #2196F3;
-        }
-
-        input:focus+.slider {
-            box-shadow: 0 0 1px #2196F3;
-        }
-
-        input:checked+.slider:before {
-            -webkit-transform: translateX(26px);
-            -ms-transform: translateX(26px);
-            transform: translateX(26px);
-        }
-
-        /* Rounded sliders */
-        .slider.round {
-            border-radius: 34px;
-        }
-
-        .slider.round:before {
+            width: 18px;
+            height: 18px;
+            left: 3px;
+            top: 3px;
+            background-color: #ffffff;
             border-radius: 50%;
+            transition: transform 0.2s ease, background-color 0.2s ease;
+        }
+
+        .switch input:checked+.slider {
+            background-color: var(--vt-accent);
+            border-color: transparent;
+        }
+
+        .switch input:checked+.slider:before {
+            transform: translateX(20px);
+            background-color: #fff;
+        }
+
+        .switch input:focus-visible+.slider {
+            outline: 2px solid var(--vt-accent);
+            outline-offset: 2px;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            * {
+                transition-duration: 0.001ms !important;
+            }
         }
     </style>
 </body>

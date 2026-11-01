@@ -320,9 +320,116 @@
      * @returns {Element}
      */
     function select(query) {
-        let e = window.videoTogetherFlyPannel.wrapper.querySelector(query);
-        return e;
+        // 面板还没挂载、或全屏切换的中间态 wrapper 可能不存在：返回 null 交给调用方判断，别在这里抛
+        const pannel = window.videoTogetherFlyPannel;
+        if (!pannel || !pannel.wrapper) return null;
+        return pannel.wrapper.querySelector(query);
     }
+
+    // 调试日志开关：默认静默，排查时在控制台执行 window.VT_DEBUG_LOG = true
+    function debugLog(...args) {
+        try {
+            if (window.VT_DEBUG_LOG === true) console.log(...args);
+        } catch { }
+    }
+
+    // 悬浮块拖拽：先折算成 top/left 定位，避免 bottom/right 与 top 同时存在把盒子撑开
+    function attachFloatingDrag(el, handle, options) {
+        if (!el || !handle) return;
+        const opts = options || {};
+        const ignoreSelector = opts.ignoreSelector || "";
+        let dragging = false;
+        let moved = false;
+        let startX = 0;
+        let startY = 0;
+        let startLeft = 0;
+        let startTop = 0;
+
+        function isBlocked(e) {
+            if (!ignoreSelector) return false;
+            const path = e.composedPath ? e.composedPath() : [e.target];
+            for (let i = 0; i < path.length; i++) {
+                const node = path[i];
+                if (node && node.matches && node.matches(ignoreSelector)) return true;
+            }
+            return false;
+        }
+
+        function clampValue(value, min, max) {
+            return Math.min(max, Math.max(min, value));
+        }
+
+        function onPointerDown(e) {
+            if (isBlocked(e)) return;
+            const point = e.touches && e.touches[0] ? e.touches[0] : e;
+            if (!point) return;
+            const rect = el.getBoundingClientRect();
+            el.style.top = rect.top + "px";
+            el.style.left = rect.left + "px";
+            el.style.bottom = "auto";
+            el.style.right = "auto";
+            if (opts.removeTransform !== false) {
+                el.style.transform = "none";
+            }
+            startX = point.clientX;
+            startY = point.clientY;
+            startLeft = rect.left;
+            startTop = rect.top;
+            dragging = true;
+            moved = false;
+            el.classList.add("vt-dragging");
+            document.addEventListener("pointermove", onPointerMove, true);
+            document.addEventListener("pointerup", onPointerUp, true);
+            document.addEventListener("pointercancel", onPointerUp, true);
+        }
+
+        function onPointerMove(e) {
+            if (!dragging) return;
+            const point = e.touches && e.touches[0] ? e.touches[0] : e;
+            if (!point) return;
+            const deltaX = point.clientX - startX;
+            const deltaY = point.clientY - startY;
+            if (Math.abs(deltaX) > 3 || Math.abs(deltaY) > 3) moved = true;
+            const maxTop = Math.max(0, window.innerHeight - el.offsetHeight);
+            const maxLeft = Math.max(0, window.innerWidth - el.offsetWidth);
+            const snap = opts.snap || 0;
+            const margin = opts.snapMargin == null ? 12 : opts.snapMargin;
+            let nextTop = clampValue(startTop + deltaY, 0, maxTop);
+            let nextLeft = clampValue(startLeft + deltaX, 0, maxLeft);
+            // 靠近边缘时吸附过去，松手后不会停在离边一两个像素的尴尬位置
+            if (snap > 0) {
+                if (nextTop <= snap) nextTop = Math.min(margin, maxTop);
+                else if (maxTop - nextTop <= snap) nextTop = Math.max(0, maxTop - margin);
+                if (nextLeft <= snap) nextLeft = Math.min(margin, maxLeft);
+                else if (maxLeft - nextLeft <= snap) nextLeft = Math.max(0, maxLeft - margin);
+            }
+            el.style.top = nextTop + "px";
+            el.style.left = nextLeft + "px";
+            if (typeof opts.onDrag === "function") opts.onDrag(point);
+        }
+
+        function onPointerUp() {
+            if (!dragging) return;
+            dragging = false;
+            el.classList.remove("vt-dragging");
+            document.removeEventListener("pointermove", onPointerMove, true);
+            document.removeEventListener("pointerup", onPointerUp, true);
+            document.removeEventListener("pointercancel", onPointerUp, true);
+            if (typeof opts.onDragEnd === "function") opts.onDragEnd();
+            if (moved) {
+                // 拖动后浏览器还会补一个 click，吃掉它，免得"拖完顺手把面板点开了"
+                const swallowClick = (ev) => {
+                    ev.stopPropagation();
+                    ev.preventDefault();
+                };
+                handle.addEventListener("click", swallowClick, { capture: true, once: true });
+            }
+        }
+
+        handle.addEventListener("pointerdown", onPointerDown);
+        if (handle.style) handle.style.touchAction = "none";
+    }
+
 
     function hide(e) {
         if (e) e.style.display = 'none';
@@ -351,20 +458,13 @@
         }
     }
 
-    function changeBackground(url) {
-        let e = select('.vt-modal-body');
-        if (e) {
-            if (url == null || url == "") {
-                e.style.backgroundImage = 'none';
-            } else if (e.style.backgroundImage != `url("${url}")`) {
-                e.style.backgroundImage = `url("${url}")`
-            }
-        }
-    }
-
     function changeMemberCount(c) {
         extension.ctxMemberCount = c;
-        updateInnnerHTML(select('#memberCount'), String.fromCodePoint("0x1f465") + " " + c)
+        // 只更新面板那个（它自带图标位）；全屏条有自己的图标，写进去会变成两个 👥
+        const panelCount = select('.vt-member-count');
+        if (panelCount) {
+            updateInnnerHTML(panelCount, String.fromCodePoint("0x1f465") + " " + c);
+        }
     }
 
     function dsply(e, _show = true) {
@@ -456,10 +556,10 @@
         const max = slider.max
         const value = slider.value
 
-        slider.style.background = `linear-gradient(to right, #1abc9c 0%, #1abc9c ${(value - min) / (max - min) * 100}%, #d7dcdf ${(value - min) / (max - min) * 100}%, #d7dcdf 100%)`
+        slider.style.background = `linear-gradient(to right, #4f46e5 0%, #4f46e5 ${(value - min) / (max - min) * 100}%, #e0e3f3 ${(value - min) / (max - min) * 100}%, #e0e3f3 100%)`
 
         slider.addEventListener('input', function () {
-            this.style.background = `linear-gradient(to right, #1abc9c 0%, #1abc9c ${(this.value - this.min) / (this.max - this.min) * 100}%, #d7dcdf ${(this.value - this.min) / (this.max - this.min) * 100}%, #d7dcdf 100%)`
+            this.style.background = `linear-gradient(to right, #4f46e5 0%, #4f46e5 ${(this.value - this.min) / (this.max - this.min) * 100}%, #e0e3f3 ${(this.value - this.min) / (this.max - this.min) * 100}%, #e0e3f3 100%)`
         });
     }
 
@@ -579,7 +679,7 @@
                     }
                 } catch { }
             }
-            console.log('ws connect');
+            debugLog('ws connect');
             this._lastConnectTime = Date.now() / 1000
             this._connectedToService = false;
             try {
@@ -590,7 +690,7 @@
                     for (let i = 0; i < lines.length; i++) {
                         try {
                             await this.onmessage(lines[i]);
-                        } catch (err) { console.log(err, lines[i]) }
+                        } catch (err) { debugLog(err, lines[i]) }
                     }
                 }
             } catch { }
@@ -699,7 +799,8 @@
                 "data": {
                     "msg": msg,
                     "id": id,
-                    "voiceId": getVideoTogetherStorage('PublicReechoVoiceId', "")
+                    // 关掉 TTS 时不带 voiceId：服务端就不会为这条消息合成音频（合成结果本来也没人消费），省配额；消息本身照发
+                    "voiceId": isTtsEnabled() ? getVideoTogetherStorage('PublicReechoVoiceId', "") : ""
                 }
             })
         },
@@ -778,10 +879,25 @@
                 case VoiceStatus.STOP:
                     break;
                 case VoiceStatus.MUTED:
-                    micBtn.classList.add('muted');
+                    // 与喇叭同样：关闭/静音 = 安静态，并换成带斜杠的图标
+                    micBtn.classList.remove('vt-icon-btn-active');
+                    micBtn.setAttribute("aria-pressed", "true");
+                    {
+                        const slash = select('#micIconWithSlash');
+                        const noSlash = select('#micIconNoSlash');
+                        if (slash) { slash.style.display = ''; }
+                        if (noSlash) { noSlash.style.display = 'none'; }
+                    }
                     break;
                 case VoiceStatus.UNMUTED:
-                    micBtn.classList.remove('muted');
+                    micBtn.classList.add('vt-icon-btn-active');
+                    micBtn.setAttribute("aria-pressed", "false");
+                    {
+                        const slash = select('#micIconWithSlash');
+                        const noSlash = select('#micIconNoSlash');
+                        if (slash) { slash.style.display = 'none'; }
+                        if (noSlash) { noSlash.style.display = ''; }
+                    }
                     break;
                 case VoiceStatus.ERROR:
                     var x = select("#snackbar");
@@ -866,7 +982,7 @@
             }
             const unameRPC = fixedEncodeURIComponent(uid + ':' + Base64.encode(generateUUID()));
             let ucid = "";
-            console.log(rnameRPC, uid);
+            debugLog(rnameRPC, uid);
             const configuration = {
                 bundlePolicy: 'max-bundle',
                 rtcpMuxPolicy: 'require',
@@ -924,18 +1040,18 @@
                 };
 
                 Voice.conn.ontrack = (event) => {
-                    console.log("ontrack", event);
+                    debugLog("ontrack", event);
 
                     let stream = event.streams[0];
                     let sid = fixedDecodeURIComponent(stream.id);
                     let id = sid.split(':')[0];
                     // var name = Base64.decode(sid.split(':')[1]);
-                    console.log(id, uid);
+                    debugLog(id, uid);
                     if (id === uid) {
                         return;
                     }
                     event.track.onmute = (event) => {
-                        console.log("onmute", event);
+                        debugLog("onmute", event);
                     };
 
                     let aid = 'peer-audio-' + id;
@@ -1083,7 +1199,7 @@
                 })
                 prevStream.getTracks().forEach(t => t.stop());
                 delete prevStream;
-            } catch (e) { console.log(e); };
+            } catch (e) { debugLog(e); };
         }
     }
 
@@ -1240,18 +1356,28 @@
     }
 
 // 聊天记录存储 - 使用 window.getGM() 或 browser.storage.local (扩展) 或 GM (用户脚本) 或 localStorage (页面上下文)
+// 聊天记录存储。统一成 get/set 两种方法：
+// glue 暴露的对象只有 getValue/setValue（没有 get/set），以前直接调用会静默失败——
+// 读取永远返回空、保存时抛错，聊天记录其实一直没有落盘。
 function getStorage() {
-    if (window.getGM) {
-        const gm = window.getGM();
-        return gm;
+    let gm = null;
+    try {
+        if (typeof window.getGM === "function") {
+            gm = window.getGM();
+        }
+    } catch { };
+    if (gm && typeof gm.getValue === "function" && typeof gm.setValue === "function") {
+        return {
+            get: async (key) => {
+                const value = await gm.getValue(key);
+                return value == null ? null : value;
+            },
+            set: async (key, value) => {
+                await gm.setValue(key, value);
+            }
+        };
     }
-    if (typeof browser !== 'undefined' && browser.storage && browser.storage.local) {
-        return browser.storage.local;
-    }
-    if (typeof GM !== 'undefined') {
-        return GM;
-    }
-    // Fallback to localStorage for page context
+    // 页面上下文兜底
     return {
         get: async (key) => {
             const value = localStorage.getItem(key);
@@ -1287,52 +1413,521 @@ function setNickname(nickname) {
     return value;
 }
 
-async function getChatHistory() {
+// 聊天记录存储 v2：按房间 + 分片
+//   PublicChatHistory/<room>/meta    -> {v:2, chunks:n, total:m, lastActivity:ts}
+//   PublicChatHistory/<room>/c0000   -> {messages:[...]}，每片最多 CHAT_CHUNK_SIZE 条
+// 分片解决两件事：单条消息只重写最后一片（成本 O(200) 而不是 O(全量)），
+// 单片体积也只有整份的 1/CHAT_CHUNK_SIZE，不会撞上 localStorage 单 key 上限。
+// key 必须用 Public 前缀，否则 glue 的 setValue 会被权限检查拦掉（写入静默失败）。
+const CHAT_HISTORY_PREFIX = "PublicChatHistory/";
+const CHAT_META_SUFFIX = "/meta";
+const CHAT_CHUNK_INFIX = "/c";
+const CHAT_CHUNK_SIZE = 200;
+// 旧版本把全部房间塞在一个 ChatHistory 里（页面上下文走 localStorage 兜底），升级时按房间读出来迁移
+const LEGACY_CHAT_HISTORY_KEY = "ChatHistory";
+// localStorage 只是兜底通道：单条超过这个大小就不再往里写，避免把 5MB 配额顶爆
+const CHAT_LOCAL_MAX_CHARS = 1024 * 1024;
+// 每个房间最多保留的条数：超出后从最旧的开始丢，只保近的
+const CHAT_MAX_STORED = 5000;
+// 房间 id 缺失时的兜底值（房间名由服务端下发，正常不会为空）
+const DEFAULT_ROOM_ID = "default";
+// 活跃分片起点涨到这个值以上就压缩一次：否则 chunks 与空 key 会一直增长
+// 首个非空分片前移超过这么多片才值得搬一次；12 片要攒到约 2400 条溢出才可能触发，
+// 实际等于永不执行，所以和「一次回收多少片」对齐到 8，让它在正常使用中就能跑到
+const CHAT_COMPACT_MIN_FIRST = 8;
+// 气泡停留时长：页面内与全屏共用，别再各写各的
+const BUBBLE_VISIBLE_MS = 3000;
+
+function chatRoomPrefix(roomId) {
+    return CHAT_HISTORY_PREFIX + (roomId || DEFAULT_ROOM_ID);
+}
+
+// v1 的整份 key，只在迁移与清理时用到
+function chatHistoryV1Key(roomId) {
+    return chatRoomPrefix(roomId);
+}
+
+function chatMetaKey(roomId) {
+    return chatRoomPrefix(roomId) + CHAT_META_SUFFIX;
+}
+
+function chatChunkKey(roomId, index) {
+    return chatRoomPrefix(roomId) + CHAT_CHUNK_INFIX + String(index).padStart(4, "0");
+}
+
+function normalizeChatRecord(record) {
+    if (!record || typeof record !== "object") {
+        return { messages: [], lastActivity: 0 };
+    }
+    return {
+        messages: Array.isArray(record.messages) ? record.messages : [],
+        lastActivity: typeof record.lastActivity === "number" ? record.lastActivity : 0
+    };
+}
+
+function normalizeChatMeta(meta) {
+    if (!meta || typeof meta !== "object") {
+        return { first: 0, chunks: 0, total: 0, lastActivity: 0 };
+    }
+    const chunks = typeof meta.chunks === "number" && meta.chunks > 0 ? Math.floor(meta.chunks) : 0;
+    let first = typeof meta.first === "number" && meta.first > 0 ? Math.floor(meta.first) : 0;
+    if (first > chunks) {
+        first = chunks;
+    }
+    return {
+        first: first,
+        chunks: chunks,
+        total: typeof meta.total === "number" && meta.total > 0 ? Math.floor(meta.total) : 0,
+        lastActivity: typeof meta.lastActivity === "number" ? meta.lastActivity : 0
+    };
+}
+
+function readLocalChatValue(key) {
+    try {
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeLocalChatValue(key, value) {
+    try {
+        const raw = JSON.stringify(value);
+        if (raw.length > CHAT_LOCAL_MAX_CHARS) {
+            return;
+        }
+        localStorage.setItem(key, raw);
+    } catch { }
+}
+
+function readLegacyRoomRecord(roomId) {
+    const blob = readLocalChatValue(LEGACY_CHAT_HISTORY_KEY);
+    if (!blob || typeof blob !== "object") {
+        return null;
+    }
+    const rooms = blob[LEGACY_CHAT_HISTORY_KEY] || blob;
+    const record = rooms[roomId || DEFAULT_ROOM_ID];
+    return record ? normalizeChatRecord(record) : null;
+}
+
+// 三条读取通道：本页镜像（刚写过立刻能读回）→ localStorage（不等同步）→ storage 适配器（website/油猴）
+async function readRoomRecord(key) {
+    const cached = getVideoTogetherStorage(key, null);
+    if (cached != null) {
+        return cached;
+    }
+    const local = readLocalChatValue(key);
+    if (local != null) {
+        return local;
+    }
     try {
         const storage = getStorage();
         if (storage) {
-            const result = await storage.get("ChatHistory");
-            return result && result.ChatHistory ? result.ChatHistory : {};
+            // get 的契约是「返回裸值」
+            const result = await storage.get(key);
+            if (result != null) {
+                return result;
+            }
         }
-        return {};
-    } catch {
-        return {};
-    }
+    } catch { }
+    return null;
 }
 
-async function saveChatHistory(history) {
-    const storage = getStorage();
-    if (storage) {
-        await storage.set("ChatHistory", { ChatHistory: history });
+function writeRoomRaw(key, value) {
+    try {
+        if (window.VideoTogetherStorage) {
+            window.VideoTogetherStorage[key] = value;
+        }
+    } catch { }
+    writeLocalChatValue(key, value);
+    sendMessageToTop(MessageType.SetStorageValue, { key: key, value: value });
+}
+
+// 真正把废弃的存储键删掉：镜像、localStorage 兜底、扩展存储三处一起清，
+// 否则分片 key 只增不减。glue 侧同步维护自己的登记表，避免 30s 全量重推把它们复活。
+function removeStorageKeys(keyList) {
+    if (!keyList || keyList.length === 0) {
+        return;
     }
+    try {
+        if (window.VideoTogetherStorage) {
+            for (let i = 0; i < keyList.length; i++) {
+                delete window.VideoTogetherStorage[keyList[i]];
+            }
+        }
+    } catch { }
+    for (let i = 0; i < keyList.length; i++) {
+        try {
+            localStorage.removeItem(keyList[i]);
+        } catch { }
+    }
+    sendMessageToTop(MessageType.RemoveStorageValues, { keys: keyList });
+}
+
+async function readChatMeta(roomId) {
+    const raw = await readRoomRecord(chatMetaKey(roomId));
+    if (!raw || typeof raw !== "object" || raw.v !== 2) {
+        return null;
+    }
+    return normalizeChatMeta(raw);
+}
+
+async function readChatChunk(roomId, index) {
+    const raw = await readRoomRecord(chatChunkKey(roomId, index));
+    return normalizeChatRecord(raw).messages;
+}
+
+async function getAllChunkMessages(roomId, meta) {
+    const messages = [];
+    for (let i = meta.first || 0; i < meta.chunks; i++) {
+        const chunk = await readChatChunk(roomId, i);
+        for (let j = 0; j < chunk.length; j++) {
+            messages.push(chunk[j]);
+        }
+    }
+    return messages;
+}
+
+// 列出某个房间当前存在的分片下标（镜像 / localStorage 两处能枚举的 key）
+function listChatRoomChunkIndexes(roomId) {
+    const prefix = chatRoomPrefix(roomId) + CHAT_CHUNK_INFIX;
+    const indexes = new Set();
+    const collect = (key) => {
+        if (!key || key.indexOf(prefix) !== 0) {
+            return;
+        }
+        const suffix = key.substring(prefix.length);
+        if (!/^\d+$/.test(suffix)) {
+            return;
+        }
+        indexes.add(parseInt(suffix, 10));
+    };
+    const mirror = window.VideoTogetherStorage;
+    if (mirror) {
+        for (const key of Object.keys(mirror)) {
+            collect(key);
+        }
+    }
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            collect(localStorage.key(i));
+        }
+    } catch { }
+    return Array.from(indexes).sort((a, b) => a - b);
+}
+
+// 只有分片、没有 meta 的房间（比如某次写入只落下了分片）：扫一遍分片把 meta 重建出来，
+// 否则这些消息既列不进管理弹窗、也读不回来
+async function rebuildChatMetaFromChunks(roomId) {
+    const indexes = listChatRoomChunkIndexes(roomId);
+    if (indexes.length === 0) {
+        return null;
+    }
+    let total = 0;
+    let lastActivity = 0;
+    let first = -1;
+    let last = -1;
+    for (const index of indexes) {
+        const chunk = await readChatChunk(roomId, index);
+        if (chunk.length === 0) {
+            continue;
+        }
+        if (first < 0) {
+            first = index;
+        }
+        last = index;
+        total += chunk.length;
+        const tail = chunk[chunk.length - 1];
+        if (tail && typeof tail.timestamp === "number") {
+            lastActivity = Math.max(lastActivity, tail.timestamp);
+        }
+    }
+    if (total === 0) {
+        return null;
+    }
+    const meta = buildChatMeta(first, last + 1, total, lastActivity);
+    writeRoomRaw(chatMetaKey(roomId), meta);
+    return meta;
+}
+
+// meta 的唯一入口：v2 meta → 迁移旧数据 → 从分片重建，三者都没有才算空房间
+async function ensureChatMeta(roomId) {
+    const meta = await readChatMeta(roomId);
+    if (meta) {
+        return meta;
+    }
+    const migratable = await readMigratableMessages(roomId);
+    if (migratable.length > 0) {
+        return migrateMessagesToChunks(roomId, migratable);
+    }
+    return rebuildChatMetaFromChunks(roomId);
+}
+
+// 活跃分片起点涨太多就把存活分片搬回 0 号开始：first / chunks 不再单调增长，
+// 腾空的高位分片连同本来就是空壳的槽一起删掉（走 glue 的 26 号消息），key 数才真正收敛
+async function compactChatChunks(roomId, meta) {
+    if (meta.first < CHAT_COMPACT_MIN_FIRST) {
+        return meta;
+    }
+    let target = 0;
+    const staleKeys = [];
+    for (let i = meta.first; i < meta.chunks; i++) {
+        const chunk = await readChatChunk(roomId, i);
+        if (chunk.length === 0) {
+            staleKeys.push(chatChunkKey(roomId, i));
+            continue;
+        }
+        if (target !== i) {
+            writeRoomRaw(chatChunkKey(roomId, target), { messages: chunk });
+            staleKeys.push(chatChunkKey(roomId, i));
+        }
+        target += 1;
+    }
+    meta.first = 0;
+    meta.chunks = target;
+    removeStorageKeys(staleKeys);
+    return meta;
+}
+
+// 迁移来源：v1 单 key（PublicChatHistory/<room>）或更早的整块 ChatHistory
+async function readMigratableMessages(roomId) {
+    const v1 = await readRoomRecord(chatRoomPrefix(roomId));
+    if (v1) {
+        const record = normalizeChatRecord(v1);
+        if (record.messages.length > 0) {
+            return record.messages;
+        }
+    }
+    const legacy = readLegacyRoomRecord(roomId);
+    return legacy ? legacy.messages : [];
+}
+
+// meta 的唯一构造出口：各处手写容易漏字段（first 就漏过一次）
+// 写 meta 这件事只有一个入口：字段拼装散在调用点上就会漏字段（曾经漏过 first）
+function writeChatMeta(roomId, meta) {
+    return writeRoomRaw(chatMetaKey(roomId), meta);
+}
+
+function buildChatMeta(first, chunks, total, lastActivity) {
+    return { v: 2, first: first || 0, chunks: chunks || 0, total: total || 0, lastActivity: lastActivity || 0 };
+}
+
+async function migrateMessagesToChunks(roomId, messages) {
+    // 老数据可能远超上限，只迁最近的 CHAT_MAX_STORED 条
+    if (messages.length > CHAT_MAX_STORED) {
+        messages = messages.slice(messages.length - CHAT_MAX_STORED);
+    }
+    let chunks = 0;
+    for (let start = 0; start < messages.length; start += CHAT_CHUNK_SIZE) {
+        writeRoomRaw(chatChunkKey(roomId, chunks), { messages: messages.slice(start, start + CHAT_CHUNK_SIZE) });
+        chunks += 1;
+    }
+    const last = messages.length > 0 ? messages[messages.length - 1] : null;
+    const meta = {
+        first: 0,
+        chunks: chunks,
+        total: messages.length,
+        lastActivity: last && typeof last.timestamp === "number" ? last.timestamp : 0
+    };
+    writeChatMeta(roomId, buildChatMeta(meta.first, meta.chunks, meta.total, meta.lastActivity));
+    // 迁移完把 v1 单 key 覆盖成空记录：glue 没有删除接口，不清掉的话下次会把它当成
+    // 「还有一份更长的历史」再迁一遍，条数会翻倍
+    writeRoomRaw(chatHistoryV1Key(roomId), { v: 1, messages: [], lastActivity: 0 });
+    return meta;
+}
+
+async function appendChatMessageChunked(roomId, message) {
+    let meta = await ensureChatMeta(roomId);
+    if (!meta) {
+        meta = buildChatMeta(0, 0, 0, 0);
+    }
+    const hasChunks = meta.chunks > meta.first;
+    let index = hasChunks ? meta.chunks - 1 : meta.first;
+    let chunk = hasChunks ? await readChatChunk(roomId, index) : [];
+    if (chunk.length >= CHAT_CHUNK_SIZE) {
+        index += 1;
+        chunk = [];
+    }
+    chunk.push(message);
+    writeRoomRaw(chatChunkKey(roomId, index), { messages: chunk });
+    meta.chunks = Math.max(meta.chunks, index + 1);
+    meta.total += 1;
+    meta.lastActivity = typeof message.timestamp === "number" ? message.timestamp : Date.now();
+    await trimRoomHistory(roomId, meta);
+    await compactChatChunks(roomId, meta);
+    writeChatMeta(roomId, buildChatMeta(meta.first, meta.chunks, meta.total, meta.lastActivity));
+}
+
+// 超过 CHAT_MAX_STORED 就丢最旧的：能整片丢就整片丢，否则只切掉该片的头部几条
+async function trimRoomHistory(roomId, meta) {
+    let excess = meta.total - CHAT_MAX_STORED;
+    while (excess > 0 && meta.first < meta.chunks) {
+        const chunk = await readChatChunk(roomId, meta.first);
+        if (chunk.length === 0) {
+            meta.first += 1;
+            continue;
+        }
+        if (chunk.length <= excess) {
+            writeRoomRaw(chatChunkKey(roomId, meta.first), { messages: [] });
+            meta.first += 1;
+            meta.total -= chunk.length;
+            excess -= chunk.length;
+            continue;
+        }
+        writeRoomRaw(chatChunkKey(roomId, meta.first), { messages: chunk.slice(excess) });
+        meta.total -= excess;
+        excess = 0;
+    }
+    if (meta.total < 0) {
+        meta.total = 0;
+    }
+    // 活跃分片已经全被丢掉却还有计数，说明 meta 是脏的，以分片为准
+    if (meta.first >= meta.chunks && meta.total > 0) {
+        meta.total = 0;
+    }
+    if (meta.total === 0) {
+        meta.first = 0;
+        meta.chunks = 0;
+    }
+    return meta;
+}
+
+// 同一房间的写入串行执行：避免「读 → 改 → 写」和删除交错，把已删除的消息写回去
+const chatHistoryWriteChains = new Map();
+
+function queueRoomHistoryWrite(key, task) {
+    const prev = chatHistoryWriteChains.get(key) || Promise.resolve();
+    const next = prev.then(task, task);
+    chatHistoryWriteChains.set(key, next.catch(() => { }));
+    return next;
 }
 
 async function addMessageToHistory(roomId, sender, content, isSelf) {
-    const history = await getChatHistory();
-    if (!history[roomId]) {
-        history[roomId] = { messages: [], lastActivity: Date.now() };
-    }
-    history[roomId].messages.push({
-        sender: sender,
-        content: content,
-        timestamp: Date.now(),
-        isSelf: isSelf
+    const id = roomId || DEFAULT_ROOM_ID;
+    return queueRoomHistoryWrite(chatRoomPrefix(id), async () => {
+        await appendChatMessageChunked(id, {
+            sender: sender,
+            content: content,
+            timestamp: Date.now(),
+            isSelf: isSelf
+        });
     });
-    history[roomId].lastActivity = Date.now();
-    await saveChatHistory(history);
 }
 
 async function getRoomChatHistory(roomId) {
-    const history = await getChatHistory();
-    return history[roomId]?.messages || [];
+    const id = roomId || DEFAULT_ROOM_ID;
+    const meta = await ensureChatMeta(id);
+    if (!meta) {
+        return [];
+    }
+    // 迁移与重建都会按上限裁剪/跳过空片，必须按最终 meta 读回来才是结果
+    return getAllChunkMessages(id, meta);
 }
 
-async function clearRoomChatHistory(roomId) {
-    const history = await getChatHistory();
-    if (history[roomId]) {
-        delete history[roomId];
-        await saveChatHistory(history);
+// 删除房间历史：分片、meta、v1 单 key、旧整块 ChatHistory 一起清，
+// 不留空壳（glue 没有删除接口，chrome.storage 那份用空值覆盖）
+function clearRoomChatHistory(roomId) {
+    const id = roomId || DEFAULT_ROOM_ID;
+    return queueRoomHistoryWrite(chatRoomPrefix(id), () => clearRoomChatHistoryNow(id));
+}
+
+async function clearRoomChatHistoryNow(roomId) {
+    const id = roomId || DEFAULT_ROOM_ID;
+    const forget = (key) => {
+        try {
+            if (window.VideoTogetherStorage) {
+                delete window.VideoTogetherStorage[key];
+            }
+        } catch { }
+        try {
+            localStorage.removeItem(key);
+        } catch { }
+    };
+    const meta = await readChatMeta(id);
+    const chunkFirst = meta && meta.first > 0 ? meta.first : 0;
+    const chunkCount = meta && meta.chunks > 0 ? meta.chunks : 1;
+    for (let i = chunkFirst; i < chunkCount; i++) {
+        const key = chatChunkKey(id, i);
+        forget(key);
+        sendMessageToTop(MessageType.SetStorageValue, { key: key, value: { messages: [] } });
     }
+    const metaKey = chatMetaKey(id);
+    forget(metaKey);
+    sendMessageToTop(MessageType.SetStorageValue, { key: metaKey, value: buildChatMeta(0, 0, 0, 0) });
+    const v1Key = chatHistoryV1Key(id);
+    forget(v1Key);
+    sendMessageToTop(MessageType.SetStorageValue, { key: v1Key, value: { v: 1, messages: [], lastActivity: 0 } });
+    try {
+        const legacyBlob = readLocalChatValue(LEGACY_CHAT_HISTORY_KEY);
+        if (legacyBlob && typeof legacyBlob === "object") {
+            const rooms = legacyBlob[LEGACY_CHAT_HISTORY_KEY] || legacyBlob;
+            if (rooms && Object.prototype.hasOwnProperty.call(rooms, id)) {
+                delete rooms[id];
+                writeLocalChatValue(LEGACY_CHAT_HISTORY_KEY, legacyBlob);
+            }
+        }
+    } catch { }
+}
+
+// 聊天记录管理面板用：按房间汇总（分片 / v1 / 旧整块三处来源都算上）
+// 收集所有出现过的房间 id（镜像 / localStorage / 旧整块 ChatHistory）
+function listChatRoomIds() {
+    const roomIds = new Set();
+    const collect = (key) => {
+        if (!key || key.indexOf(CHAT_HISTORY_PREFIX) !== 0) {
+            return;
+        }
+        const rest = key.substring(CHAT_HISTORY_PREFIX.length);
+        const slash = rest.indexOf("/");
+        const roomId = slash >= 0 ? rest.substring(0, slash) : rest;
+        if (roomId) {
+            roomIds.add(roomId);
+        }
+    };
+    const mirror = window.VideoTogetherStorage;
+    if (mirror) {
+        for (const key of Object.keys(mirror)) {
+            collect(key);
+        }
+    }
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            collect(localStorage.key(i));
+        }
+        const legacyBlob = readLocalChatValue(LEGACY_CHAT_HISTORY_KEY);
+        if (legacyBlob && typeof legacyBlob === "object") {
+            const legacyRooms = legacyBlob[LEGACY_CHAT_HISTORY_KEY] || legacyBlob;
+            for (const roomId of Object.keys(legacyRooms)) {
+                roomIds.add(roomId);
+            }
+        }
+    } catch { }
+
+    return roomIds;
+}
+
+// 房间摘要：只读 meta（条数 + 最后活跃时间），不碰分片内容 —— 管理弹窗列表用这个
+async function getAllRoomSummaries() {
+    const summaries = {};
+    for (const roomId of listChatRoomIds()) {
+        const meta = await ensureChatMeta(roomId);
+        if (meta) {
+            if (meta.total > 0) {
+                summaries[roomId] = { total: meta.total, lastActivity: meta.lastActivity || 0 };
+            }
+            continue;
+        }
+        const messages = await readMigratableMessages(roomId);
+        if (!messages || messages.length === 0) {
+            continue;
+        }
+        summaries[roomId] = {
+            total: messages.length,
+            lastActivity: messages[messages.length - 1].timestamp || 0
+        };
+    }
+    return summaries;
 }
 
     // 消息格式: {vt:昵称}消息内容
@@ -1351,21 +1946,301 @@ async function clearRoomChatHistory(roomId) {
     let GotTxtMsgCallback = undefined;
     let normalPanelGotTxtMsgCallback = undefined; // Store normal panel's callback for restoration
 
-    function renderChatMessage(chatHistoryEl, sender, content, isSelf) {
+    // 聊天记录分页：两个聊天框初始只渲染最近 CHAT_INITIAL_SIZE 条，
+    // 更早的消息由顶部「加载更多」（或往上滚到顶）每次再补 CHAT_PAGE_SIZE 条插入，
+    // 避免长会话把成百上千个节点一次性塞进 DOM。
+    const CHAT_INITIAL_SIZE = 50;
+    const CHAT_PAGE_SIZE = 30;
+    // 已渲染消息节点的上限（首次 50 + 一页 30）。超过后从顶部（离视口最远的一端）
+    // 一次性回收到上限，并把「加载更多」重新挂回去；取首次+一页是为了不把刚点开的
+    // 那一页立刻收回，DOM 也不会随会话时长无限增长。
+    const CHAT_MAX_RENDERED = CHAT_INITIAL_SIZE + CHAT_PAGE_SIZE;
+
+    // 清空一个聊天框的视图状态：消息、已渲染条数、未读、提示条、DOM 一起重置，
+    // 否则续载会把已删除的消息、或者上一个房间的消息插回来
+    function resetChatView(chatHistoryEl, roomId) {
+        const state = getChatViewState(chatHistoryEl);
+        state.messages = [];
+        state.shown = 0;
+        state.unread = 0;
+        state.tailTrimmed = false;
+        state.pinnedToBottom = true;
+        if (roomId !== undefined) {
+            state.roomId = roomId;
+        }
+        removeChatNewBadge(chatHistoryEl);
+        chatHistoryEl.innerHTML = "";
+        return state;
+    }
+
+    function getChatViewState(chatHistoryEl) {
+        if (!chatHistoryEl.__vtChatState) {
+            // pinnedToBottom：用户是不是一直贴着底部在看。默认是——视图没展开时也算，
+            // 这时来的消息只该点红点，不该在展开时给他补一条「有新消息」
+            chatHistoryEl.__vtChatState = { messages: [], shown: 0, unread: 0, tailTrimmed: false, pinnedToBottom: true };
+        }
+        return chatHistoryEl.__vtChatState;
+    }
+
+    function buildChatMessageNode(msg) {
         const msgDiv = document.createElement("div");
-        msgDiv.className = `chat-message ${isSelf ? 'self' : 'other'}`;
-        msgDiv.innerHTML = `<div class="sender">${isSelf ? '我' : sender}</div><div class="content">${escapeHtml(content)}</div>`;
-        chatHistoryEl.appendChild(msgDiv);
+        msgDiv.className = `chat-message ${msg.isSelf ? 'self' : 'other'}`;
+        msgDiv.innerHTML = `<div class="sender">${msg.isSelf ? '我' : escapeHtml(msg.sender)}</div><div class="content">${escapeHtml(msg.content)}</div>`;
+        return msgDiv;
+    }
+
+    function createChatLoadMore(chatHistoryEl, state) {
+        const more = document.createElement("div");
+        more.setAttribute("data-vt-chat-more", "1");
+        more.className = "vt-load-more";
+        more.textContent = "{$chatLoadMore$}";
+        more.onclick = () => prependChatPage(chatHistoryEl, state);
+        return more;
+    }
+
+    // 把上一页（更早的）消息插到「加载更多」下方，并保持视觉位置不跳动
+    function prependChatPage(chatHistoryEl, state) {
+        const total = state.messages.length;
+        if (state.shown >= total) return;
+        const from = Math.max(0, total - state.shown - CHAT_PAGE_SIZE);
+        const to = total - state.shown;
+        const before = chatHistoryEl.scrollHeight;
+        const anchor = chatHistoryEl.querySelector("[data-vt-chat-more]");
+        const frag = document.createDocumentFragment();
+        for (let i = from; i < to; i++) {
+            frag.appendChild(buildChatMessageNode(state.messages[i]));
+        }
+        if (anchor) {
+            anchor.after(frag);
+        } else {
+            chatHistoryEl.insertBefore(frag, chatHistoryEl.firstChild);
+        }
+        state.shown += (to - from);
+        chatHistoryEl.scrollTop += chatHistoryEl.scrollHeight - before;
+        // 往上翻会让 DOM 一直变长：超出上限就从最新的那头砍掉，回到底部时再恢复
+        const nodes = chatHistoryEl.querySelectorAll(".chat-message");
+        const excess = nodes.length - CHAT_MAX_RENDERED;
+        if (excess > 0) {
+            for (let i = nodes.length - excess; i < nodes.length; i++) {
+                nodes[i].remove();
+            }
+            state.tailTrimmed = true;
+        }
+        if (state.shown >= total && anchor) {
+            anchor.remove();
+        }
+    }
+
+    function isNearChatBottom(chatHistoryEl) {
+        // 聊天框被收起（隐藏）时 clientHeight 是 0，不能当成「用户就在底部」
+        if (chatHistoryEl.clientHeight === 0) {
+            return false;
+        }
+        return chatHistoryEl.scrollHeight - chatHistoryEl.scrollTop - chatHistoryEl.clientHeight <= 40;
+    }
+
+    function removeChatNewBadge(chatHistoryEl) {
+        const badge = chatHistoryEl.querySelector("[data-vt-chat-new]");
+        if (badge) badge.remove();
+    }
+
+    // 用户在往上翻历史时来了新消息：不抢滚动位置，只在底部挂一条提示
+    function showChatNewBadge(chatHistoryEl, unreadCount) {
+        let badge = chatHistoryEl.querySelector("[data-vt-chat-new]");
+        if (!badge) {
+            badge = document.createElement("div");
+            badge.setAttribute("data-vt-chat-new", "1");
+            badge.style.cssText = "position:sticky;bottom:0;text-align:center;padding:2px 0;pointer-events:none;";
+            const pill = document.createElement("span");
+            pill.className = "vt-new-pill";
+            pill.onclick = () => {
+                chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                // 点掉提示也算看过，收起态那颗红点要一起灭
+                markChatSeen(chatHistoryEl);
+            };
+            badge.appendChild(pill);
+        }
+        const pill = badge.querySelector("span");
+        if (pill) {
+            const count = typeof unreadCount === "number" ? unreadCount : 0;
+            pill.textContent = "{$chatNewMessages$}" + (count > 0 ? " " + count : "");
+        }
+        // 提示条必须始终是最后一个子节点，sticky 才会一直贴在底部
+        chatHistoryEl.appendChild(badge);
+    }
+
+    // 超过上限时从顶部一次性回收到上限，并重新挂出「加载更多」。
+    // 只在用户位于底部时回收，避免抽掉正在看的内容。
+    function trimChatView(chatHistoryEl) {
+        const state = getChatViewState(chatHistoryEl);
+        const nodes = chatHistoryEl.querySelectorAll(".chat-message");
+        const excess = nodes.length - CHAT_MAX_RENDERED;
+        if (excess <= 0) return;
+        if (!isNearChatBottom(chatHistoryEl)) return;
+        for (let i = 0; i < excess; i++) {
+            nodes[i].remove();
+        }
+        state.shown = Math.max(0, state.shown - excess);
+        if (state.shown < state.messages.length && !chatHistoryEl.querySelector("[data-vt-chat-more]")) {
+            chatHistoryEl.insertBefore(createChatLoadMore(chatHistoryEl, state), chatHistoryEl.firstChild);
+        }
         chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+    }
+
+    // 滚到底、或本来就在底部收到消息，都等于看过了：收起态那颗红点要跟着灭
+    function clearPanelUnreadDot() {
+        try {
+            if (windowPannel && typeof windowPannel.clearChatUnread === "function") {
+                windowPannel.clearChatUnread();
+            }
+        } catch { }
+    }
+    // 「已读」只有一种含义：未读清零、提示收起、收起态红点灭掉。三个调用点共用它
+    function markChatSeen(chatHistoryEl) {
+        if (!chatHistoryEl) return;
+        getChatViewState(chatHistoryEl).unread = 0;
+        getChatViewState(chatHistoryEl).pinnedToBottom = true;
+        removeChatNewBadge(chatHistoryEl);
+        clearPanelUnreadDot();
+    }
+
+    // 滚到顶部续载；回到底部时顺手收起「新消息」提示
+    function ensureChatScrollHandler(chatHistoryEl) {
+        if (chatHistoryEl.__vtScrollBound) return;
+        chatHistoryEl.__vtScrollBound = true;
+        const state = getChatViewState(chatHistoryEl);
+        chatHistoryEl.onscroll = () => {
+            // 只有「可见 + 位置往上走了」才算用户主动翻历史：
+            // 程序化落底、续载补偿、恢复位置都会触发 scroll，不能被当成用户意图
+            if (chatHistoryEl.clientHeight > 0) {
+                const previousTop = typeof state.lastScrollTop === "number" ? state.lastScrollTop : chatHistoryEl.scrollTop;
+                const movedUp = chatHistoryEl.scrollTop < previousTop - 2;
+                state.lastScrollTop = chatHistoryEl.scrollTop;
+                if (isNearChatBottom(chatHistoryEl)) {
+                    state.pinnedToBottom = true;
+                } else if (movedUp) {
+                    state.pinnedToBottom = false;
+                }
+            }
+            if (isNearChatBottom(chatHistoryEl)) {
+                markChatSeen(chatHistoryEl);
+                if (state.tailTrimmed) {
+                    state.tailTrimmed = false;
+                    renderChatHistoryPaged(chatHistoryEl, state.messages);
+                    return;
+                }
+            }
+            if (chatHistoryEl.scrollTop > 24) return;
+            if (chatHistoryEl.scrollHeight <= chatHistoryEl.clientHeight + 8) return;
+            prependChatPage(chatHistoryEl, state);
+        };
+    }
+
+    function renderChatHistoryPaged(chatHistoryEl, messages, scrollToBottom = true) {
+        if (!chatHistoryEl) return;
+        const state = getChatViewState(chatHistoryEl);
+        state.messages = Array.isArray(messages) ? messages.slice() : [];
+        state.shown = Math.min(CHAT_INITIAL_SIZE, state.messages.length);
+        const start = state.messages.length - state.shown;
+        chatHistoryEl.innerHTML = "";
+        const frag = document.createDocumentFragment();
+        if (start > 0) {
+            frag.appendChild(createChatLoadMore(chatHistoryEl, state));
+        }
+        for (let i = start; i < state.messages.length; i++) {
+            frag.appendChild(buildChatMessageNode(state.messages[i]));
+        }
+        chatHistoryEl.appendChild(frag);
+        if (scrollToBottom) {
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        } else {
+            chatHistoryEl.scrollTop = 0;
+        }
+        ensureChatScrollHandler(chatHistoryEl);
+    }
+
+    function renderChatMessage(chatHistoryEl, sender, content, isSelf) {
+        const state = getChatViewState(chatHistoryEl);
+        const msg = { sender: sender, content: content, isSelf: isSelf };
+        state.messages.push(msg);
+        state.shown += 1;
+        ensureChatScrollHandler(chatHistoryEl);
+        // 追加前先判断用户是否就在底部：在底部才跟着滚，否则只提示
+        const nearBottom = isNearChatBottom(chatHistoryEl);
+        const visible = chatHistoryEl.offsetParent !== null && chatHistoryEl.clientHeight > 0;
+        // 一直在底部（或视图本来就没展开）时不该弹提示，只有用户往回翻了才需要
+        const pinnedToBottom = state.pinnedToBottom !== false || nearBottom;
+        chatHistoryEl.appendChild(buildChatMessageNode(msg));
+        if (isSelf) {
+            markChatSeen(chatHistoryEl);
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        } else if (!visible) {
+            // 看不见：只记账（红点靠这份计数），展开时再按 pinnedToBottom 决定落底还是挂提示
+            state.unread = (state.unread || 0) + 1;
+        } else if (pinnedToBottom) {
+            markChatSeen(chatHistoryEl);
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        } else {
+            state.unread = (state.unread || 0) + 1;
+            showChatNewBadge(chatHistoryEl, state.unread);
+        }
+        trimChatView(chatHistoryEl);
     }
 
     function escapeHtml(text) {
         const div = document.createElement("div");
-        div.textContent = text;
-        return div.innerHTML;
+        div.textContent = text == null ? "" : text;
+        // innerHTML 只转 & < >，引号会原样留下，属性值是拼进去的所以补上
+        return div.innerHTML.replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
 
     class VideoTogetherFlyPannel {
+        clearPageBubbles() {
+            // 页面内气泡挂在 body 上，聊天面板一露出来就该收掉，别让人一边看历史一边还飘着旧气泡
+            document.querySelectorAll('.chatBubble').forEach(b => {
+                if (b.parentElement === document.body) {
+                    b.remove();
+                }
+            });
+        }
+
+        scrollChatToBottom() {
+            const chatHistoryEl = select("#chatHistory");
+            if (!chatHistoryEl) return;
+            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+        }
+
+        markChatUnread() {
+            this.chatUnreadCount = (this.chatUnreadCount || 0) + 1;
+            // 红点只挂在收起态的小图标上，聊天记录按钮上不再标
+            if (this.videoTogetherSamllIcon) {
+                this.videoTogetherSamllIcon.classList.add('has-unread');
+            }
+        }
+
+        clearChatUnread() {
+            this.chatUnreadCount = 0;
+            if (this.videoTogetherSamllIcon) {
+                this.videoTogetherSamllIcon.classList.remove('has-unread');
+            }
+        }
+
+        getPageBubbleAnchor() {
+            // 气泡要浮在悬浮块头上，而不是固定贴着视口底边——面板展开时那样会压住按钮
+            const candidates = [this.videoTogetherSamllIcon, this.videoTogetherFlyPannel];
+            for (const el of candidates) {
+                if (!el || !el.getBoundingClientRect) continue;
+                const rect = el.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) {
+                    return {
+                        right: Math.max(8, Math.round(window.innerWidth - rect.right)),
+                        bottom: Math.max(8, Math.round(window.innerHeight - rect.top) + 8),
+                    };
+                }
+            }
+            return { right: 20, bottom: 90 };
+        }
+
         showBubbleNotification(sender, content, container, position) {
             // 清理超过5个的旧气泡
             const existingBubbles = container.querySelectorAll(".chatBubble");
@@ -1373,64 +2248,75 @@ async function clearRoomChatHistory(roomId) {
                 existingBubbles[0].remove();
             }
 
-            // 给所有现有气泡上移
-            existingBubbles.forEach(b => {
-                if (position && position.type === 'fullscreen') {
-                    const currentTop = parseInt(b.style.top) || -45;
-                    b.style.top = (currentTop - 40) + 'px';
-                } else {
-                    const currentBottom = parseInt(b.style.bottom) || 45;
-                    b.style.bottom = (currentBottom + 40) + 'px';
-                }
-            });
 
             // 创建气泡
             const bubble = document.createElement("div");
             bubble.className = "chatBubble";
             let bubbleStyle;
             if (position && position.type === 'fullscreen') {
-                // 全屏时使用绝对定位，附加到 bubbles-container
+                // 全屏时挂在条形栏上方的气泡区，由 flex 从下往上叠
                 bubbleStyle = `
-                    position: absolute;
-                    right: 0;
-                    top: -45px;
-                    background: rgba(30, 30, 30, 0.85);
-                    backdrop-filter: blur(10px);
-                    border-radius: 12px;
-                    padding: 10px 14px;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-                    max-width: 220px;
-                    font-size: 13px;
+                    position: relative;
+                    background: rgba(14, 15, 22, 0.78);
+                    backdrop-filter: blur(22px) saturate(115%);
+                    -webkit-backdrop-filter: blur(22px) saturate(115%);
+                    border: 1px solid rgba(255, 255, 255, 0.10);
+                    border-radius: 14px;
+                    padding: 8px 12px;
+                    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+                    max-width: 100%;
+                    font-size: 12.5px;
                     z-index: 2147483647;
-                    color: #fff;
+                    color: rgba(246, 247, 252, 0.92);
+                    pointer-events: auto;
                     opacity: 0;
-                    transform: translateY(10px);
-                    transition: opacity 0.3s ease-out, transform 0.3s ease-out, top 0.3s ease-out;
+                    transform: translateY(6px);
+                    transition: opacity 0.3s ease-out, transform 0.3s ease-out;
                 `;
             } else {
                 bubbleStyle = `
                     position: fixed;
-                    right: 20px;
-                    bottom: 45px;
-                    background: rgba(30, 30, 30, 0.85);
-                    backdrop-filter: blur(10px);
-                    border-radius: 12px;
-                    padding: 10px 14px;
-                    box-shadow: 0 4px 12px rgba(0,0,0,0.2);
-                    max-width: 220px;
-                    font-size: 13px;
-                    z-index: 2147483647;
-                    color: #fff;
+                    background: rgba(14, 15, 22, 0.82);
+                    backdrop-filter: blur(22px) saturate(115%);
+                    -webkit-backdrop-filter: blur(22px) saturate(115%);
+                    border: 1px solid rgba(255, 255, 255, 0.10);
+                    border-radius: 14px;
+                    padding: 8px 12px;
+                    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+                    max-width: 240px;
+                    font-size: 12.5px;
+                    z-index: 2147483000;
+                    pointer-events: none;
+                    color: rgba(246, 247, 252, 0.92);
                     opacity: 0;
-                    transform: translateY(10px);
+                    transform: translateY(6px);
                     transition: opacity 0.3s ease-out, transform 0.3s ease-out, bottom 0.3s ease-out;
                 `;
             }
             bubble.style.cssText = bubbleStyle;
 
-            bubble.innerHTML = `<span style="color: #4ecdc4; font-weight: 600;">${escapeHtml(sender)}</span>: ${escapeHtml(content)}`;
+            let pageAnchor = null;
+            if (!(position && position.type === 'fullscreen')) {
+                // 新气泡永远挨着悬浮块，旧的被顶上去（和全屏 flex 堆叠同向）
+                pageAnchor = this.getPageBubbleAnchor();
+                bubble.style.right = pageAnchor.right + 'px';
+                bubble.style.bottom = pageAnchor.bottom + 'px';
+            }
+
+            bubble.innerHTML = `<span style="color: #a5b4fc; font-weight: 600;">${escapeHtml(sender)}</span>: ${escapeHtml(content)}`;
 
             container.appendChild(bubble);
+
+            // 新气泡量出真实高度后再把已有的顶上去，长消息也不会叠在一起
+            if (pageAnchor) {
+                const shift = bubble.offsetHeight + 8;
+                const maxBottom = window.innerHeight - 70;
+                existingBubbles.forEach(b => {
+                    if (b.parentElement !== document.body) return;
+                    const cur = parseInt(b.style.bottom, 10) || 0;
+                    b.style.bottom = Math.min(cur + shift, maxBottom) + 'px';
+                });
+            }
 
             // 立即显示
             requestAnimationFrame(() => {
@@ -1445,7 +2331,7 @@ async function clearRoomChatHistory(roomId) {
                     bubble.style.opacity = '0';
                     bubble.style.transform = 'translateY(10px)';
                     setTimeout(() => bubble.remove(), 300);
-                }, 3000);
+                }, BUBBLE_VISIBLE_MS);
             };
             const clearHideTimer = () => {
                 clearTimeout(hideTimer);
@@ -1453,8 +2339,11 @@ async function clearRoomChatHistory(roomId) {
                 bubble.style.transform = 'translateY(0)';
             };
 
-            bubble.addEventListener('mouseenter', clearHideTimer);
-            bubble.addEventListener('mouseleave', startHideTimer);
+            // 页面内气泡是 pointer-events:none（绝不能挡住面板点击），hover 保活对它没有意义
+            if (position && position.type === 'fullscreen') {
+                bubble.addEventListener('mouseenter', clearHideTimer);
+                bubble.addEventListener('mouseleave', startHideTimer);
+            }
             startHideTimer();
         }
 
@@ -1486,42 +2375,95 @@ async function clearRoomChatHistory(roomId) {
                     updateInnnerHTML(wrapper, `{{{ {"": "./html/fullscreen.html","order":100} }}}`);
                     document.fullscreenElement.appendChild(shadowWrapper);
                     var container = wrapper.getElementById('container');
-                    let expandBtn = wrapper.getElementById('expand-button');
+                    let expandBtn = wrapper.getElementById('toggle-chat');
                     let msgInput = wrapper.getElementById('text-input');
                     let sendBtn = wrapper.getElementById('send-button');
                     let closeBtn = wrapper.getElementById('close-btn');
-                    let expanded = true;
+                    // 默认收起：只留人数按钮，点它才展开输入框和聊天记录
+                    let expanded = false;
+                    // 收起那一刻的滚动位置，展开时若有未读就还原到这里
+                    let collapsedScrollTop = 0;
+                    sendBtn.style.display = 'none';
                     const chatHistoryEl = wrapper.getElementById('chatHistory');
                     // 加载聊天历史
                     if (chatHistoryEl) {
-                        const roomId = extension.roomName || "default";
-                        getRoomChatHistory(roomId).then(messages => {
-                            if (chatHistoryEl.children.length === 0) {
-                                messages.forEach(msg => {
-                                    renderChatMessage(chatHistoryEl, msg.sender, msg.content, msg.isSelf);
-                                });
+                        const roomId = extension.roomName || DEFAULT_ROOM_ID;
+                        // 与主面板共用同一份内存状态：面板已经加载过这个房间就直接复用，省一次存储读取
+                        let reusedMessages = null;
+                        try {
+                            const panelEl = select("#chatHistory");
+                            const panelState = panelEl ? getChatViewState(panelEl) : null;
+                            if (panelState && panelState.roomId === roomId && panelState.messages.length > 0) {
+                                reusedMessages = panelState.messages;
+                                getChatViewState(chatHistoryEl).roomId = roomId;
                             }
-                            // 有消息时才显示聊天记录区域
-                            if (chatHistoryEl.children.length > 0) {
-                                chatHistoryEl.classList.add('show');
-                                // 滚动到最新消息
-                                chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                        } catch { }
+                        const historyPromise = reusedMessages ? Promise.resolve(reusedMessages) : getRoomChatHistory(roomId);
+                        historyPromise.then(messages => {
+                            // 只渲染最近一页，更早的消息由顶部「加载更多」按需插入
+                            if (chatHistoryEl.children.length === 0 && messages.length > 0) {
+                                renderChatHistoryPaged(chatHistoryEl, messages);
                             }
+                            // 默认收起，这里只把内容定位到最新一条，展开时直接用
+                            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
                         }).catch(() => {});
                     }
                     function expand() {
                         if (expanded) {
                             // 当前是展开状态，切换到收起
-                            expandBtn.innerText = '>'
                             sendBtn.style.display = 'none';
                             msgInput.classList.remove('expand');
-                            if (chatHistoryEl) chatHistoryEl.classList.remove('show');
+                            if (chatHistoryEl) {
+                                collapsedScrollTop = chatHistoryEl.scrollTop;
+                                chatHistoryEl.classList.remove('show');
+                            }
                         } else {
                             // 当前是收起状态，切换到展开
-                            expandBtn.innerText = '<';
                             sendBtn.style.display = 'inline-block';
                             msgInput.classList.add("expand");
-                            if (chatHistoryEl && chatHistoryEl.children.length > 0) chatHistoryEl.classList.add('show');
+                            const viewState = chatHistoryEl ? getChatViewState(chatHistoryEl) : null;
+                            const pendingUnread = viewState ? (viewState.unread || 0) : 0;
+                            // 收起前贴着底部：说明用户没在翻历史，展开直接落底，不挂提示
+                            const pinnedToBottom = !viewState || viewState.pinnedToBottom !== false;
+                            if (viewState) {
+                                viewState.unread = 0;
+                            }
+                            expandBtn.classList.remove('has-unread');
+                            if (chatHistoryEl && chatHistoryEl.children.length > 0) {
+                                chatHistoryEl.classList.add('show');
+                                if (pinnedToBottom || pendingUnread === 0) {
+                                    removeChatNewBadge(chatHistoryEl);
+                                    chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                                    requestAnimationFrame(() => {
+                                        chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                                    });
+                                } else {
+                                    // 有新消息：留在上次那屏，底部挂提示，让用户自己往下翻
+                                    chatHistoryEl.scrollTop = collapsedScrollTop;
+                                    // 布局稳定后核一次：其实就在底部就别留提示
+                                    requestAnimationFrame(() => {
+                                        if (chatHistoryEl.clientHeight <= 0 || !isNearChatBottom(chatHistoryEl)) {
+                                            return;
+                                        }
+                                        if (viewState) {
+                                            viewState.unread = 0;
+                                            viewState.pinnedToBottom = true;
+                                        }
+                                        expandBtn.classList.remove('has-unread');
+                                        removeChatNewBadge(chatHistoryEl);
+                                        chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                                    });
+                                    requestAnimationFrame(() => {
+                                        // 内容本来就没溢出，提示没有意义，直接落底
+                                        if (chatHistoryEl.scrollHeight - chatHistoryEl.clientHeight <= 8) {
+                                            removeChatNewBadge(chatHistoryEl);
+                                            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                                            return;
+                                        }
+                                        showChatNewBadge(chatHistoryEl, pendingUnread);
+                                    });
+                                }
+                            }
                             // 展开时立即隐藏所有气泡
                             const bubblesContainer = wrapper.getElementById('bubbles-container');
                             if (bubblesContainer) {
@@ -1529,9 +2471,23 @@ async function clearRoomChatHistory(roomId) {
                             }
                         }
                         expanded = !expanded;
+                        if (expandBtn) {
+                            expandBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+                        }
                     }
-                    closeBtn.onclick = () => { shadowWrapper.style.display = "none"; }
-                    wrapper.getElementById('expand-button').addEventListener('click', () => expand());
+                    closeBtn.onclick = () => {
+                        // 整块移除：500ms 轮询下一拍会重建；display:none 会让它在整个全屏期间都回不来
+                        shadowWrapper.remove();
+                        this.fullscreenSWrapper = undefined;
+                        this.fullscreenWrapper = undefined;
+                        if (normalPanelGotTxtMsgCallback) {
+                            GotTxtMsgCallback = normalPanelGotTxtMsgCallback;
+                            normalPanelGotTxtMsgCallback = undefined;
+                        }
+                        this.syncPanelChatAfterFullscreen();
+                    }
+                    wrapper.getElementById('toggle-chat').addEventListener('click', () => expand());
+                    // 悬浮条不做拖拽：拖动时页面会持续重排，卡顿明显；位置固定为左侧居中
                     sendBtn.onclick = async () => {
                         const content = msgInput.value.trim();
                         if (!content) return;
@@ -1540,16 +2496,15 @@ async function clearRoomChatHistory(roomId) {
                             chatHistoryEl.classList.add('show');
                         }
                         extension.currentSendingMsgId = generateUUID();
-                        const nickname = await getNickname();
+                        const nickname = getNickname();
                         const wrappedMsg = wrapMessage(nickname, content);
                         sendMessageToTop(MessageType.SendTxtMsg, { currentSendingMsgId: extension.currentSendingMsgId, value: wrappedMsg });
                     }
                     // Save current callback before fullscreen overrides it
                     normalPanelGotTxtMsgCallback = GotTxtMsgCallback;
                     GotTxtMsgCallback = async (id, msg) => {
-                        console.log(id, msg);
                         const parsed = parseMessage(msg);
-                        const roomId = extension.roomName || "default";
+                        const roomId = extension.roomName || DEFAULT_ROOM_ID;
                         const isSelf = id == extension.currentSendingMsgId;
 
                         // 存储到历史记录
@@ -1562,6 +2517,12 @@ async function clearRoomChatHistory(roomId) {
                             if (expanded) {
                                 chatHistoryEl.classList.add('show');
                             }
+                        }
+
+                        // 收起状态聊天框不可见，未读以小橙点提示在展开按钮上
+                        if (!isSelf && !expanded && chatHistoryEl) {
+                            const collapsedUnread = getChatViewState(chatHistoryEl).unread || 0;
+                            expandBtn.classList.toggle('has-unread', collapsedUnread > 0);
                         }
 
                         // 气泡通知（仅接收方，全屏面板收起时显示）
@@ -1588,13 +2549,13 @@ async function clearRoomChatHistory(roomId) {
                         this.fullscreenSWrapper.remove();
                         this.fullscreenSWrapper = undefined;
                         this.fullscreenWrapper = undefined;
-                        // Restore normal panel's callback
-                        GotTxtMsgCallback = normalPanelGotTxtMsgCallback;
-                        // Scroll normal panel chat to bottom
-                        const normalChatHistory = select("#chatHistory");
-                        if (normalChatHistory) {
-                            normalChatHistory.scrollTop = normalChatHistory.scrollHeight;
+                        // Restore normal panel's callback（只有确实备份过才回写，避免回写成 undefined）
+                        if (normalPanelGotTxtMsgCallback) {
+                            GotTxtMsgCallback = normalPanelGotTxtMsgCallback;
+                            normalPanelGotTxtMsgCallback = undefined;
                         }
+                        // 全屏里收到的消息没进面板那份视图，重建一次再落底
+                        this.syncPanelChatAfterFullscreen();
                     }
                 }
             }, 500);
@@ -1644,39 +2605,34 @@ async function clearRoomChatHistory(roomId) {
                     const content = input.value.trim();
                     if (!content) return;
                     extension.currentSendingMsgId = generateUUID();
-                    const nickname = await getNickname();
+                    const nickname = getNickname();
                     const wrappedMsg = wrapMessage(nickname, content);
                     WS.sendTextMessage(extension.currentSendingMsgId, wrappedMsg);
                 }
 
-                // TTS 按钮
-                const ttsBtn = wrapper.querySelector("#ttsBtn");
-                if (ttsBtn) {
-                    // 默认关闭 TTS
-                    let ttsEnabled = window.VideoTogetherStorage?.PublicEnableTTS === true;
-                    const updateTtsBtnStyle = () => {
-                        ttsBtn.style.backgroundColor = ttsEnabled ? "#1890ff" : "#999";
-                        ttsBtn.style.color = "#fff";
-                        ttsBtn.style.borderColor = ttsEnabled ? "#1890ff" : "#999";
-                        ttsBtn.classList.toggle("gray", !ttsEnabled);
-                    };
-                    updateTtsBtnStyle();
-                    ttsBtn.addEventListener("click", (e) => {
+                // TTS 按钮：状态一律以存储为准，存储同步时由 refreshTtsButton 刷新
+                this.ttsBtn = wrapper.querySelector("#ttsBtn");
+                if (this.ttsBtn) {
+                    this.refreshTtsButton();
+                    this.ttsBtn.addEventListener("click", (e) => {
                         e.stopPropagation();
-                        ttsEnabled = !ttsEnabled;
+                        const ttsEnabled = !isTtsEnabled();
                         if (window.VideoTogetherStorage) {
                             window.VideoTogetherStorage.PublicEnableTTS = ttsEnabled;
-                            sendMessageToTop(MessageType.SetStorageValue, { key: "PublicEnableTTS", value: ttsEnabled });
                         }
-                        updateTtsBtnStyle();
+                        sendMessageToTop(MessageType.SetStorageValue, { key: "PublicEnableTTS", value: ttsEnabled });
+                        this.refreshTtsButton();
+                        if (ttsEnabled) {
+                            // 关着的时候预热被拦住，打开时补一次，否则第一次朗读没有声音
+                            this.enableSpeechSynthesis();
+                        }
                     });
                 }
 
                 // 非全屏模式的 GotTxtMsgCallback
                 GotTxtMsgCallback = async (id, msg) => {
-                    console.log(id, msg);
                     const parsed = parseMessage(msg);
-                    const roomId = extension.roomName || "default";
+                    const roomId = extension.roomName || DEFAULT_ROOM_ID;
                     const isSelf = id == extension.currentSendingMsgId;
 
                     // 存储到历史记录
@@ -1693,6 +2649,10 @@ async function clearRoomChatHistory(roomId) {
                         const chatHistoryEl = select("#chatHistory");
                         if (!chatHistoryEl || chatHistoryEl.offsetParent === null) {
                             this.showBubbleNotification(parsed.sender, parsed.content, document.body, null);
+                            this.markChatUnread();
+                        } else {
+                            // 面板可见时不该再有气泡残留
+                            this.clearPageBubbles();
                         }
                     }
 
@@ -1735,7 +2695,7 @@ async function clearRoomChatHistory(roomId) {
                 this.confirmDownloadBtn.onclick = () => {
                     if (extension.downloadM3u8UrlType == "video") {
                         extension.Fetch(extension.video_together_host + "/beta/counter?key=confirm_video_download")
-                        console.log(extension.downloadM3u8Url, extension.downloadM3u8UrlType)
+                        debugLog(extension.downloadM3u8Url, extension.downloadM3u8UrlType)
                         sendMessageToTop(MessageType.SetStorageValue, {
                             key: "PublicNextDownload", value: {
                                 filename: document.title + '.mp4',
@@ -1804,8 +2764,8 @@ async function clearRoomChatHistory(roomId) {
                     Voice.join("", window.videoTogetherExtension.roomName);
                 }
                 this.chatHistoryBtn.onclick = async () => {
-                    const history = await getChatHistory();
-                    const roomIds = Object.keys(history).filter(k => history[k]?.messages?.length > 0);
+                    const summaries = await getAllRoomSummaries();
+                    const roomIds = Object.keys(summaries);
 
                     // 创建模态框
                     const modal = document.createElement("div");
@@ -1817,17 +2777,18 @@ async function clearRoomChatHistory(roomId) {
 
                     const modalContent = document.createElement("div");
                     modalContent.style.cssText = `
-                        background: #fff; border-radius: 12px; padding: 20px;
+                        background: #ffffff; border: 1px solid rgba(49, 46, 129, 0.10);
+                        border-radius: 18px; padding: 20px;
                         max-width: 500px; max-height: 80vh; overflow-y: auto;
-                        color: #1a1a1a; font-size: 14px; width: 90%;
-                        box-shadow: 0 8px 32px rgba(0,0,0,0.2);
+                        color: #312e81; font-size: 14px; width: 90%;
+                        box-shadow: 0 18px 48px rgba(49, 46, 129, 0.18);
                     `;
 
                     modalContent.innerHTML = `
                         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
-                            <h3 style="margin: 0; color: #1a1a1a;">{$chatHistoryModal$}</h3>
+                            <h3 style="margin: 0; color: #312e81; font-size: 15px; font-weight: 600;">{$chatHistoryModal$}</h3>
                             <button id="modal-close-btn" style="
-                                background: transparent; border: none; color: #666;
+                                background: transparent; border: none; color: #565a75;
                                 font-size: 24px; cursor: pointer; padding: 0 5px; line-height: 1;
                             ">×</button>
                         </div>
@@ -1843,70 +2804,76 @@ async function clearRoomChatHistory(roomId) {
                     modal.onclick = (e) => { if (e.target === modal) closeModal(); };
 
                     if (roomIds.length === 0) {
-                        roomList.innerHTML = `<div style="text-align: center; color: #999; padding: 30px;">{$chatHistoryEmpty$}</div>`;
+                        roomList.innerHTML = `<div style="text-align: center; color: #9a9cb5; padding: 30px;">{$chatHistoryEmpty$}</div>`;
                         return;
                     }
 
                     roomIds.forEach(roomId => {
-                        const room = history[roomId];
-                        const msgCount = room.messages.length;
-                        const lastTime = room.lastActivity ? new Date(room.lastActivity).toLocaleString() : "-";
+                        const summary = summaries[roomId] || { total: 0, lastActivity: 0 };
+                        const msgCount = summary.total;
+                        const lastTime = summary.lastActivity ? new Date(summary.lastActivity).toLocaleString() : "-";
 
                         const roomItem = document.createElement("div");
                         roomItem.style.cssText = `
-                            background: #f5f5f5; border-radius: 8px; padding: 12px; margin-bottom: 10px;
-                            border: 1px solid #e0e0e0;
+                            background: #fafbff; border-radius: 12px; padding: 12px; margin-bottom: 10px;
+                            border: 1px solid rgba(49, 46, 129, 0.08);
                         `;
                         roomItem.innerHTML = `
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                                 <div>
-                                    <div style="font-weight: 600; color: #1890ff; word-break: break-all;">${escapeHtml(roomId)}</div>
-                                    <div style="font-size: 12px; color: #888;">${msgCount} 条消息 | ${lastTime}</div>
+                                    <div style="font-weight: 600; color: #4338ca; word-break: break-all;">${escapeHtml(roomId)}</div>
+                                    <div style="font-size: 12px; color: #565a75;">${msgCount} 条消息 | ${lastTime}</div>
                                 </div>
                             </div>
-                            <div id="preview-${roomId}" style="display: none; background: #fff; border-radius: 6px; padding: 10px; margin-bottom: 10px; max-height: 200px; overflow-y: auto; border: 1px solid #ddd;"></div>
+                            <div class="vt-chat-preview" style="display: none; background: #fafbff; border-radius: 10px; padding: 10px; margin-bottom: 10px; max-height: 200px; overflow-y: auto; border: 1px solid rgba(49, 46, 129, 0.08); color: #3f415e;"></div>
                             <div style="display: flex; gap: 8px;">
-                                <button class="preview-btn" data-room="${roomId}" style="
-                                    flex: 1; padding: 8px; border: none; border-radius: 6px;
-                                    background: #1890ff; color: #fff; cursor: pointer; font-weight: 500;
+                                <button class="preview-btn" style="
+                                    flex: 1; padding: 8px; border: 1px solid transparent; border-radius: 9px;
+                                    background: linear-gradient(180deg, #4338ca, #312e81); color: #fff; cursor: pointer; font-weight: 500;
                                 ">{$chatHistoryPreview$}</button>
-                                <button class="export-btn" data-room="${roomId}" style="
-                                    flex: 1; padding: 8px; border: none; border-radius: 6px;
-                                    background: #52c41a; color: #fff; cursor: pointer;
+                                <button class="export-btn" style="
+                                    flex: 1; padding: 8px; border: 1px solid transparent; border-radius: 9px;
+                                    background: rgba(5, 150, 105, 0.9); color: #fff; cursor: pointer;
                                 ">{$chatHistoryExport$}</button>
-                                <button class="delete-btn" data-room="${roomId}" style="
-                                    flex: 1; padding: 8px; border: none; border-radius: 6px;
-                                    background: #ff4d4f; color: #fff; cursor: pointer;
+                                <button class="delete-btn" style="
+                                    flex: 1; padding: 8px; border: 1px solid transparent; border-radius: 9px;
+                                    background: rgba(220, 38, 38, 0.85); color: #fff; cursor: pointer;
                                 ">{$chatHistoryDelete$}</button>
                             </div>
                         `;
                         roomList.appendChild(roomItem);
 
                         // 预览按钮
-                        roomItem.querySelector(".preview-btn").onclick = function() {
-                            const previewEl = roomItem.querySelector(`#preview-${roomId}`);
+                        roomItem.querySelector(".preview-btn").onclick = async function() {
+                            const previewEl = roomItem.querySelector(".vt-chat-preview");
                             const btn = roomItem.querySelector(".preview-btn");
                             if (previewEl.style.display === "none") {
                                 previewEl.style.display = "block";
-                                previewEl.innerHTML = room.messages.map(m =>
-                                    `<div style="margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid #eee;">
-                                        <span style="color: ${m.isSelf ? '#1890ff' : '#fa8c16'};font-weight:600;">${escapeHtml(m.sender)}</span>
-                                        <span style="color: #666; margin-left: 8px;">${escapeHtml(m.content)}</span>
-                                        <div style="font-size: 11px; color: #999; margin-top: 4px;">${m.timestamp ? new Date(m.timestamp).toLocaleString() : ''}</div>
+                                // 列表只带了条数：真正展开时才去读这个房间的分片
+                                previewEl.textContent = "…";
+                                btn.textContent = "{$chatHistoryClose$}";
+                                btn.style.background = "rgba(49, 46, 129, 0.10)";
+                                const messages = await getRoomChatHistory(roomId);
+                                previewEl.innerHTML = messages.map(m =>
+                                    `<div style="margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid rgba(49, 46, 129, 0.06);">
+                                        <span style="color: ${m.isSelf ? '#4338ca' : '#34d399'};font-weight:600;">${escapeHtml(m.sender)}</span>
+                                        <span style="color: #3f415e; margin-left: 8px;">${escapeHtml(m.content)}</span>
+                                        <div style="font-size: 11px; color: #9a9cb5; margin-top: 4px;">${m.timestamp ? new Date(m.timestamp).toLocaleString() : ''}</div>
                                     </div>`
                                 ).join('');
                                 btn.textContent = "{$chatHistoryClose$}";
-                                btn.style.background = "#999";
+                                btn.style.background = "rgba(49, 46, 129, 0.10)";
                             } else {
                                 previewEl.style.display = "none";
                                 btn.textContent = "{$chatHistoryPreview$}";
-                                btn.style.background = "#1890ff";
+                                btn.style.background = "linear-gradient(180deg, #4338ca, #312e81)";
                             }
                         };
 
                         // 导出按钮
-                        roomItem.querySelector(".export-btn").onclick = function() {
-                            const text = room.messages.map(m =>
+                        roomItem.querySelector(".export-btn").onclick = async function() {
+                            const messages = await getRoomChatHistory(roomId);
+                            const text = messages.map(m =>
                                 `[${m.timestamp ? new Date(m.timestamp).toLocaleString() : ''}] ${m.sender}: ${m.content}`
                             ).join('\n');
                             const blob = new Blob([text], { type: 'text/plain' });
@@ -1915,28 +2882,39 @@ async function clearRoomChatHistory(roomId) {
                             a.href = url;
                             a.download = `chat_history_${roomId}_${Date.now()}.txt`;
                             a.click();
-                            URL.revokeObjectURL(url);
+                            // 延迟释放：Firefox 里紧跟 click 立刻 revoke 可能抢在下载启动之前
+                            setTimeout(() => URL.revokeObjectURL(url), 1000);
                             popupError("{$chatHistoryExported$}");
                         };
 
                         // 删除按钮
                         roomItem.querySelector(".delete-btn").onclick = function() {
                             if (confirm("{$chatHistoryConfirmDelete$}")) {
-                                const currentRoomId = extension.roomName || "default";
+                                const currentRoomId = extension.roomName || DEFAULT_ROOM_ID;
                                 const isCurrentRoom = roomId === currentRoomId;
-                                delete history[roomId];
-                                saveChatHistory(history);
+                                delete summaries[roomId];
+                                clearRoomChatHistory(roomId);
                                 roomItem.remove();
                                 if (roomList.children.length === 0) {
-                                    roomList.innerHTML = `<div style="text-align: center; color: #999; padding: 30px;">{$chatHistoryEmpty$}</div>`;
+                                    roomList.innerHTML = `<div style="text-align: center; color: #9a9cb5; padding: 30px;">{$chatHistoryEmpty$}</div>`;
                                 }
                                 // Clear chat UI if deleting current room's history
                                 if (isCurrentRoom) {
                                     const chatHistoryEl = select("#chatHistory");
                                     if (chatHistoryEl) {
-                                        chatHistoryEl.innerHTML = '';
+                                        // 视图状态一起清掉，否则往下拉「加载更多」会把已删除的消息插回来
+                                        resetChatView(chatHistoryEl);
                                         chatHistoryEl.classList.remove('show');
                                     }
+                                    // 全屏小窗里的同名状态同样要清，否则那边续载会把消息插回来
+                                    try {
+                                        const fsWrapper = window.videoTogetherFlyPannel && window.videoTogetherFlyPannel.fullscreenWrapper;
+                                        const fsChat = fsWrapper ? fsWrapper.getElementById('chatHistory') : null;
+                                        if (fsChat) {
+                                            resetChatView(fsChat);
+                                            fsChat.classList.remove('show');
+                                        }
+                                    } catch { }
                                 }
                             }
                         };
@@ -1960,11 +2938,10 @@ async function clearRoomChatHistory(roomId) {
 
                     dsply(select('#mainPannel'), hideMain);
                     dsply(select('#voicePannel'), !hideMain);
-                    if (!hideMain) {
-                        this.audioBtn.style.color = '#1890ff';
-                    } else {
-                        this.audioBtn.style.color = '#6c6c6c';
-                    }
+                    // 这是个折叠面板的触发器，不是设备开关：用 open 态而不是 active 态，
+                    // 免得和麦克风的「开/关」读成同一件事
+                    this.audioBtn.classList.toggle('vt-icon-btn-open', hideMain);
+                    this.audioBtn.setAttribute("aria-expanded", hideMain ? "true" : "false");
                     if (await isAudioVolumeRO()) {
                         show(select('#iosVolumeErr'));
                         hide(select('#videoVolumeCtrl'));
@@ -2009,6 +2986,8 @@ async function clearRoomChatHistory(roomId) {
                 this.videoTogetherHeader = wrapper.querySelector("#videoTogetherHeader");
                 this.videoTogetherFlyPannel = wrapper.getElementById("videoTogetherFlyPannel");
                 this.videoTogetherSamllIcon = wrapper.getElementById("videoTogetherSamllIcon");
+                // 收起后的小图标也能拖，位置与主面板互不影响（保留 hover 的 transform 效果）
+                attachFloatingDrag(this.videoTogetherSamllIcon, this.videoTogetherSamllIcon, { removeTransform: false });
 
                 this.volume = 1;
                 this.statusText = wrapper.querySelector("#videoTogetherStatusText");
@@ -2020,7 +2999,8 @@ async function clearRoomChatHistory(roomId) {
             }
 
             try {
-                document.querySelector("#videoTogetherLoading").remove()
+                const loadingEl = document.querySelector("#videoTogetherLoading");
+                if (loadingEl) loadingEl.remove();
             } catch { }
         }
 
@@ -2049,7 +3029,7 @@ async function clearRoomChatHistory(roomId) {
             touch.style.top = "0";
             touch.style.left = "0";
             touch.style.zIndex = "2147483647";
-            touch.style.background = "#fff";
+            touch.style.background = "rgba(250, 250, 250, 0.96)";
             touch.style.display = "flex";
             touch.style.justifyContent = "center";
             touch.style.alignItems = "center";
@@ -2068,6 +3048,10 @@ async function clearRoomChatHistory(roomId) {
         }
 
         setTxtMsgInterface(type) {
+            // ScheduledTask 每 2 秒就会带着当前状态再调一次：重复调用只保证可见性，
+            // 不再重跑清气泡、清红点、重载历史这些有副作用的活
+            if (this.txtMsgInterfaceType === type) return;
+            this.txtMsgInterfaceType = type;
             hide(this.textMessageChat);
             hide(this.chatInputRow);
             hide(this.textMessageConnecting);
@@ -2078,9 +3062,48 @@ async function clearRoomChatHistory(roomId) {
             }
             if (type == 1) {
                 show(this.textMessageChat);
-                show(this.chatInputRow);
-                // 加载聊天历史
-                this.loadChatHistory();
+                // show() 会把 display 清成空串，这里必须显式还原 flex，否则 gap 失效、排布退化
+                this.chatInputRow.style.display = "flex";
+                // 加载聊天历史；顺带收掉聊天面板露出前留下的气泡与红点
+                this.clearPageBubbles();
+                // 面板没收起、只是聊天视图关着时不会走 markChatUnread，这里跟视图内的计数取大
+                const openChatEl = select("#chatHistory");
+                const openView = openChatEl ? getChatViewState(openChatEl) : null;
+                const viewUnread = openView ? (openView.unread || 0) : 0;
+                // 用户上次贴着底部就说明他没在翻历史：来消息只给红点，打开也不留提示
+                const pinnedToBottom = !openView || openView.pinnedToBottom !== false;
+                const pendingUnread = Math.max(this.chatUnreadCount || 0, viewUnread);
+                const prevScrollTop = openChatEl ? openChatEl.scrollTop : 0;
+                this.clearChatUnread();
+                if (pinnedToBottom) {
+                    if (openView) {
+                        openView.unread = 0;
+                    }
+                    if (openChatEl) {
+                        removeChatNewBadge(openChatEl);
+                    }
+                    // 一直贴底：直接落到底部，不需要用户手动滚
+                    this.loadChatHistory(0, prevScrollTop);
+                    requestAnimationFrame(() => this.scrollChatToBottom());
+                } else {
+                    // 翻过历史：保留原位置，底部挂提示
+                    this.loadChatHistory(pendingUnread, prevScrollTop);
+                    // 布局稳定后再核一次：人其实就在底部（标志被程序化滚动带偏过）就不该留提示
+                    if (openChatEl) {
+                        requestAnimationFrame(() => {
+                            if (openChatEl.clientHeight <= 0 || !isNearChatBottom(openChatEl)) {
+                                return;
+                            }
+                            if (openView) {
+                                openView.unread = 0;
+                                openView.pinnedToBottom = true;
+                            }
+                            removeChatNewBadge(openChatEl);
+                            this.clearChatUnread();
+                            openChatEl.scrollTop = openChatEl.scrollHeight;
+                        });
+                    }
+                }
             }
             if (type == 2) {
                 show(this.textMessageConnecting);
@@ -2098,24 +3121,74 @@ async function clearRoomChatHistory(roomId) {
             }
         }
 
-        loadChatHistory() {
+        // 全屏期间收发的消息只进了全屏那份视图，面板还停在进入全屏前的旧列表：
+        // 退出来必须从存储重载一次，否则「全屏里收到的消息，退出全屏看不到」
+        syncPanelChatAfterFullscreen() {
+            const panelEl = select("#chatHistory");
+            if (!panelEl) return;
+            const wasChatOpen = this.txtMsgInterfaceType === 1;
+            // 守卫是按 type 比的：主动作废，下一次 setTxtMsgInterface 才会重跑副作用
+            this.txtMsgInterfaceType = null;
+            resetChatView(panelEl, extension.roomName || DEFAULT_ROOM_ID);
+            if (wasChatOpen) {
+                this.setTxtMsgInterface(1);
+            } else {
+                this.loadChatHistory(0);
+            }
+        }
+
+        loadChatHistory(pendingUnread = 0, prevScrollTop = 0) {
             const chatHistoryEl = select("#chatHistory");
             if (!chatHistoryEl) return;
-            const roomId = extension.roomName || "default";
+            const roomId = extension.roomName || DEFAULT_ROOM_ID;
+            const state = getChatViewState(chatHistoryEl);
+            // 换房间时 DOM 里还是上一个房间的消息：状态不清掉的话，
+            // 「已有消息更完整」的判断会跳过新房历史，新消息继续追加进旧列表
+            if (state.roomId !== roomId) {
+                resetChatView(chatHistoryEl, roomId);
+            }
             getRoomChatHistory(roomId).then(messages => {
-                // Only load if chat is empty (avoid clearing newly rendered messages)
-                if (chatHistoryEl.children.length === 0) {
-                    messages.forEach(msg => {
-                        renderChatMessage(chatHistoryEl, msg.sender, msg.content, msg.isSelf);
+                const showPendingBadge = () => {
+                    if (pendingUnread <= 0) return;
+                    requestAnimationFrame(() => {
+                        // 内容没超过一屏时没有「下面还有」这回事，不挂提示，直接落到底
+                        if (chatHistoryEl.scrollHeight - chatHistoryEl.clientHeight <= 8) {
+                            state.unread = 0;
+                            removeChatNewBadge(chatHistoryEl);
+                            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                            return;
+                        }
+                        state.unread = pendingUnread;
+                        showChatNewBadge(chatHistoryEl, pendingUnread);
+                    });
+                };
+                if (!messages || messages.length === 0) {
+                    showPendingBadge();
+                    return;
+                }
+                // 已经有实时消息时，只有历史更完整才重绘，避免重复渲染
+                if (state.messages.length >= messages.length) {
+                    showPendingBadge();
+                    return;
+                }
+                if (pendingUnread > 0) {
+                    // 有新消息：停在用户上次看的位置，底部常驻一条“新消息”
+                    renderChatHistoryPaged(chatHistoryEl, messages, false);
+                    if (prevScrollTop > 0) chatHistoryEl.scrollTop = prevScrollTop;
+                    requestAnimationFrame(() => {
+                        if (chatHistoryEl.scrollHeight - chatHistoryEl.clientHeight <= 8) {
+                            // 一屏都装得下，用户已经看完了：清掉计数与残留提示
+                            state.unread = 0;
+                            removeChatNewBadge(chatHistoryEl);
+                            chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                            return;
+                        }
+                        state.unread = pendingUnread;
+                        showChatNewBadge(chatHistoryEl, pendingUnread);
                     });
                 } else {
-                    // For simplicity, just reload if chat has fewer messages than history
-                    if (messages.length > chatHistoryEl.children.length) {
-                        chatHistoryEl.innerHTML = '';
-                        messages.forEach(msg => {
-                            renderChatMessage(chatHistoryEl, msg.sender, msg.content, msg.isSelf);
-                        });
-                    }
+                    renderChatHistoryPaged(chatHistoryEl, messages, true);
+                    requestAnimationFrame(() => this.scrollChatToBottom());
                 }
             }).catch(() => {});
         }
@@ -2173,7 +3246,20 @@ async function clearRoomChatHistory(roomId) {
             }
         }
 
+        refreshTtsButton() {
+            if (!this.ttsBtn) {
+                return;
+            }
+            const enabled = isTtsEnabled();
+            // 配色全部交给 #ttsBtn / #ttsBtn.gray 的样式，这里只切状态类
+            this.ttsBtn.classList.toggle("gray", !enabled);
+        }
+
         enableSpeechSynthesis() {
+            // TTS 关着就不预热：否则关掉之后仍会跑到 speechSynthesis.speak("")
+            if (!isTtsEnabled()) {
+                return;
+            }
             if (!extension.speechSynthesisEnabled) {
                 try {
                     extension.gotTextMsg("", "", true);
@@ -2187,7 +3273,7 @@ async function clearRoomChatHistory(roomId) {
             let span = document.createElement('span');
             span.style.fontSize = "40px";
             span.style.lineHeight = "40px";
-            span.style.color = "black";
+            span.style.color = "#312e81";
             span.style.overflowWrap = "break-word";
             span.style.textAlign = "center";
             span.textContent = s;
@@ -2209,7 +3295,7 @@ async function clearRoomChatHistory(roomId) {
                 voiceSelect.appendChild(option);
             });
             voiceSelect.oninput = (e) => {
-                console.log(e);
+                debugLog(e);
                 sendMessageToTop(MessageType.SetStorageValue, { key: "PublicMessageVoice", value: voiceSelect.value });
             }
             voiceSelect.style.fontSize = "20px";
@@ -2249,6 +3335,30 @@ async function clearRoomChatHistory(roomId) {
             this.disableDefaultSize = true;
             show(this.videoTogetherFlyPannel);
             hide(this.videoTogetherSamllIcon);
+            // 聊天视图一直是可见状态时不会有类型切换，这里补一次判断：
+            // 一屏装得下才算看过；还有内容在视野下方就保留未读，挂提示
+            if (this.txtMsgInterfaceType === 1) {
+                const chatHistoryEl = select("#chatHistory");
+                if (chatHistoryEl && chatHistoryEl.offsetParent !== null) {
+                    requestAnimationFrame(() => {
+                        const viewState = getChatViewState(chatHistoryEl);
+                        const pending = viewState.unread || 0;
+                        // 贴着底部（或视图本来没收起过）就说明用户没在翻历史：
+                        // 恢复面板时只该落底，不该补一条「有新消息」
+                        const pinnedToBottom = viewState.pinnedToBottom !== false;
+                        if (!pinnedToBottom && pending > 0
+                            && chatHistoryEl.scrollHeight - chatHistoryEl.clientHeight > 8) {
+                            showChatNewBadge(chatHistoryEl, pending);
+                            return;
+                        }
+                        viewState.unread = 0;
+                        viewState.pinnedToBottom = true;
+                        removeChatNewBadge(chatHistoryEl);
+                        this.clearChatUnread();
+                        chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
+                    });
+                }
+            }
         }
 
         SaveIsMinimized(minimized) {
@@ -2268,11 +3378,14 @@ async function clearRoomChatHistory(roomId) {
             try {
                 speechSynthesis.getVoices();
             } catch { };
+            // 换了房间：让下一次 setTxtMsgInterface 重新跑一遍副作用（重载历史）
+            this.txtMsgInterfaceType = null;
             this.Maximize();
             this.inputRoomName.disabled = true;
             this.inputRoomName.style.display = "none";
             this.inputRoomNameLabel.style.display = "none";
             this.roomInputContainer.style.display = "none";
+            this.videoTogetherFlyPannel.classList.remove('vt-lobby');
             this.roomNameDisplay.style.display = "inline";
             this.roomNameDisplay.textContent = this.inputRoomName.value;
             hide(this.lobbyBtnGroup);
@@ -2293,6 +3406,7 @@ async function clearRoomChatHistory(roomId) {
             this.inputRoomName.style.display = "inline";
             this.inputRoomNameLabel.style.display = "inline";
             this.roomInputContainer.style.display = "flex";
+            this.videoTogetherFlyPannel.classList.add('vt-lobby');
             this.roomNameDisplay.style.display = "none";
             this.inputRoomPasswordLabel.style.display = "inline-block";
             this.inputRoomPassword.style.display = "inline-block";
@@ -2319,21 +3433,12 @@ async function clearRoomChatHistory(roomId) {
             window.videoTogetherExtension.JoinRoom(roomName, password);
         }
 
-        HelpButtonOnClick() {
-            this.Maximize();
-            let url = 'https://videotogether.github.io/guide/qa.html';
-            if (language == 'zh-cn') {
-                url = 'https://www.bilibili.com/opus/956528691876200471';
-            }
-            if (vtRuntime == "website") {
-                url = "https://videotogether.github.io/guide/website_qa.html";
-            }
-            window.open(url, '_blank');
-        }
 
         UpdateStatusText(text, color) {
             updateInnnerHTML(this.statusText, text);
-            this.statusText.style.color = color;
+            // 深色底板上把命名色换成语义色，避免纯红/纯绿过暗或刺眼
+            const statusColors = { red: "#dc2626", green: "#059669", orange: "#ea580c" };
+            this.statusText.style.color = statusColors[color] || color;
         }
     }
 
@@ -2365,6 +3470,10 @@ async function clearRoomChatHistory(roomId) {
         SyncStorageValue: 16,
 
         ExtensionInitSuccess: 17,
+        // 页面主动索取一次存储快照：只靠 glue 推送会跟监听注册抢时序
+        RequestStorage: 25,
+        // 页面要求回收废弃的聊天分片键：只写空壳会让 key 无限增长（26 被 FetchRealUrlReq 占了）
+        RemoveStorageValues: 34,
 
         SetTabStorage: 18,
         SetTabStorageSuccess: 19,
@@ -2528,14 +3637,15 @@ async function clearRoomChatHistory(roomId) {
                 const currentCount = messageListenerAliveCount;
                 setTimeout(() => {
                     if (currentCount == messageListenerAliveCount) {
-                        console.error("messageListener is dead");
+                        // 纯推送模型下平时没有心跳消息，安静是正常的，别当错误刷屏
+                        debugLog("no message received in the last 6s, re-adding listener");
                         window.addEventListener('message', messageListener);
                     }
                 }, 6000);
             }, 1000);
             try {
                 navigator.serviceWorker.addEventListener('message', (message) => {
-                    console.log(`Received a message from service worker: ${event.data}`);
+                    debugLog(`Received a message from service worker: ${event.data}`);
                     this.processReceivedMessage(message.data.type, message.data.data, message);
                 });
             } catch { };
@@ -2566,9 +3676,9 @@ async function clearRoomChatHistory(roomId) {
         }
 
         async gotTextMsg(id, msg, prepare = false, idx = -1, audioUrl = undefined) {
-            // 检查 TTS 按钮是否启用
-            const ttsBtn = select("#ttsBtn");
-            if (!prepare && ttsBtn && window.VideoTogetherStorage.PublicEnableTTS !== true) {
+            // 检查 TTS 开关：直接读存储，不再依赖 #ttsBtn 是否存在
+            // （旧写法里按钮取不到就整个闸门短路，关着 TTS 也会朗读）
+            if (!prepare && !isTtsEnabled()) {
                 return;
             }
             if (idx > speechSynthesis.getVoices().length) {
@@ -2750,7 +3860,7 @@ async function clearRoomChatHistory(roomId) {
                                 let d = Math.abs(v - video.currentTime);
                                 let clickTime = parseInt(d / 10);
                                 if (clickTime > 0) {
-                                    console.log(clickTime);
+                                    debugLog(clickTime);
                                 }
                                 for (let i = 0; i < clickTime; i++) {
                                     isFf ? ff.click() : rr.click();
@@ -2758,7 +3868,7 @@ async function clearRoomChatHistory(roomId) {
                                 setTimeout(() => {
                                     isFf ? ff.click() : rr.click();
                                     if (!isVideoLoadded(video)) {
-                                        console.log("loading");
+                                        debugLog("loading");
                                         ff.click();
                                         rr.click();
                                     }
@@ -3207,7 +4317,27 @@ async function clearRoomChatHistory(roomId) {
                 }
                 case MessageType.SyncStorageValue: {
                     const firstSync = (window.VideoTogetherSettingEnabled == undefined)
-                    window.VideoTogetherStorage = data;
+                    // 增量推送只带发生变化的 key：合并进已有镜像，再把 data 换成合并后的全量视图，
+                    // 后面「PublicUserId 是否为空 / 语音角色 / 下载状态」这些判断才不会因为缺 key 误判
+                    // glue 用「值置为 undefined」表示某个 key 已被回收，先把它从镜像里摘掉
+                    // 否则删除只发生在磁盘上，镜像里还留着空壳 key，分片枚举会把它们数回来
+                    try {
+                        const removedKeys = Object.keys(data).filter(k => data[k] === undefined);
+                        for (let i = 0; i < removedKeys.length; i++) {
+                            delete data[removedKeys[i]];
+                            if (window.VideoTogetherStorage) {
+                                delete window.VideoTogetherStorage[removedKeys[i]];
+                            }
+                        }
+                    } catch { }
+                    window.VideoTogetherStorage = Object.assign(window.VideoTogetherStorage || {}, data);
+                    data = window.VideoTogetherStorage;
+                    // 昵称与 TTS 按钮状态在子 frame 里也要跟着更新，所以放在 isMain 早退之前
+                    try {
+                        if (windowPannel && windowPannel.refreshNickname) {
+                            windowPannel.refreshNickname();
+                        }
+                    } catch { };
                     if (!this.isMain) {
                         return;
                     }
@@ -3233,8 +4363,9 @@ async function clearRoomChatHistory(roomId) {
                         }
                     } catch { };
                     try {
-                        if (windowPannel && windowPannel.refreshNickname) {
-                            windowPannel.refreshNickname();
+                        const ttsPanel = window.videoTogetherFlyPannel || windowPannel;
+                        if (ttsPanel && ttsPanel.refreshTtsButton) {
+                            ttsPanel.refreshTtsButton();
                         }
                     } catch { };
                     if (window.videoTogetherFlyPannel && !window.videoTogetherFlyPannel.disableDefaultSize && firstSync) {
@@ -3275,7 +4406,7 @@ async function clearRoomChatHistory(roomId) {
                     if (data['uuid'] != "") {
                         roomUuid = data['uuid'];
                     }
-                    changeBackground(data['backgroundUrl']);
+                    // 赞助商背景（大厅页那张广告图）不再渲染
                     changeMemberCount(data['memberCount'])
                     break;
                 }
@@ -3345,7 +4476,7 @@ async function clearRoomChatHistory(roomId) {
                     break;
                 }
                 case MessageType.FetchRealUrlReq: {
-                    console.log(data);
+                    debugLog(data);
                     if (realUrlCache[data.url] == undefined) {
                         const controller = new AbortController();
                         let r = await Fetch(data.url, {
@@ -3359,7 +4490,7 @@ async function clearRoomChatHistory(roomId) {
                     break;
                 }
                 case MessageType.FetchRealUrlResp: {
-                    console.log(data);
+                    debugLog(data);
                     WS.urlResp(data.origin, data.real);
                     break;
                 }
@@ -3774,8 +4905,12 @@ async function clearRoomChatHistory(roomId) {
                             if (window.VideoTogetherStorage != undefined && window.VideoTogetherStorage.VideoTogetherTabStorageEnabled) {
                                 let state = this.GetRoomState(newUrl);
                                 sendMessageToTop(MessageType.SetTabStorage, state);
-                                setInterval(() => {
-                                    if (window.VideoTogetherStorage.VideoTogetherTabStorage.VideoTogetherUrl == newUrl) {
+                                const jumpTimer = setInterval(() => {
+                                    try {
+                                        // 目标页可能还没拿到 tab 级存储，取不到就等下一拍
+                                        const tabStorage = window.VideoTogetherStorage && window.VideoTogetherStorage.VideoTogetherTabStorage;
+                                        if (!tabStorage || tabStorage.VideoTogetherUrl != newUrl) return;
+                                        clearInterval(jumpTimer);
                                         try {
                                             if (isWeb()) {
                                                 if (!this._jumping && window.location.origin != (new URL(newUrl).origin)) {
@@ -3788,7 +4923,7 @@ async function clearRoomChatHistory(roomId) {
                                             sendMessageToTop(MessageType.JumpToNewPage, { url: newUrl });
                                             this.SetTabStorageSuccessCallback = () => { };
                                         }
-                                    }
+                                    } catch { }
                                 }, 200);
                             } else {
                                 if (this.SaveStateToSessionStorageWhenSameOrigin(newUrl)) {
@@ -4260,6 +5395,17 @@ async function clearRoomChatHistory(roomId) {
 
                 target.videoTogetherMoving = true;
 
+                // 面板平时靠 bottom/right 定位。如果直接写 top 而 bottom 还在，固定定位元素会同时受
+                // top 和 bottom 约束——登录态高度是 auto，于是纵向拖动会把面板"拉长"而不是平移。
+                // 所以先把 bottom/right 折算成 top/left，之后只用 top/left 定位。
+                if (target.style.bottom !== "auto" || target.style.right !== "auto") {
+                    const startRect = target.getBoundingClientRect();
+                    target.style.top = startRect.top + "px";
+                    target.style.left = startRect.left + "px";
+                    target.style.bottom = "auto";
+                    target.style.right = "auto";
+                }
+
                 if (e.clientX) {
                     target.oldX = e.clientX;
                     target.oldY = e.clientY;
@@ -4292,12 +5438,17 @@ async function clearRoomChatHistory(roomId) {
 
                     target.style.left = Math.min(document.documentElement.clientWidth - target.clientWidth, Math.max(0, target.oldLeft + target.distX)) + "px";
                     target.style.top = Math.min(document.documentElement.clientHeight - target.clientHeight, Math.max(0, target.oldTop + target.distY)) + "px";
+                }
 
+                // 这段监听原来写在 dr() 里，每次 mousemove 都 addEventListener 一次，一次拖动能叠出上百个；
+                // 改成每个面板只绑一次（窗口尺寸变了把面板重新钳回可视区）
+                if (!target.vtResizeBound) {
+                    target.vtResizeBound = true;
                     window.addEventListener('resize', function (event) {
-                        target.oldLeft = window.getComputedStyle(target).getPropertyValue('left').split('px')[0] * 1;
-                        target.oldTop = window.getComputedStyle(target).getPropertyValue('top').split('px')[0] * 1;
-                        target.style.left = Math.min(document.documentElement.clientWidth - target.clientWidth, Math.max(0, target.oldLeft)) + "px";
-                        target.style.top = Math.min(document.documentElement.clientHeight - target.clientHeight, Math.max(0, target.oldTop)) + "px";
+                        const curLeft = window.getComputedStyle(target).getPropertyValue('left').split('px')[0] * 1;
+                        const curTop = window.getComputedStyle(target).getPropertyValue('top').split('px')[0] * 1;
+                        target.style.left = Math.min(document.documentElement.clientWidth - target.clientWidth, Math.max(0, curLeft)) + "px";
+                        target.style.top = Math.min(document.documentElement.clientHeight - target.clientHeight, Math.max(0, curTop)) + "px";
                     });
                 }
 
@@ -4334,8 +5485,21 @@ async function clearRoomChatHistory(roomId) {
         var extension = new VideoTogetherExtension();
         window.videoTogetherExtension = extension;
         sendMessageToSelf(MessageType.ExtensionInitSuccess, {})
+        // 此时 message 监听已注册，向 glue 要一次存储快照；否则首推若早于监听注册就丢了，昵称会停在「匿名用户」
+        sendMessageToTop(MessageType.RequestStorage, {});
+        // 第一次索取可能赶上扩展刚唤醒/存储读取慢，没拿到就再要几次
+        let storagePullTries = 0;
+        const storagePullTimer = setInterval(() => {
+            if (window.VideoTogetherStorage != undefined || storagePullTries >= 5) {
+                clearInterval(storagePullTimer);
+                return;
+            }
+            storagePullTries++;
+            sendMessageToTop(MessageType.RequestStorage, {});
+        }, 300);
     }
     try {
-        document.querySelector("#videoTogetherLoading").remove()
+        const loadingEl = document.querySelector("#videoTogetherLoading");
+        if (loadingEl) loadingEl.remove();
     } catch { }
 })()
