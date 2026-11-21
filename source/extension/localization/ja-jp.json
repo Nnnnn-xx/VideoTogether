@@ -89,5 +89,9 @@
     "nickname_cancel": "キャンセル",
     "lobbyTitle": "一緒に見て、話そう",
     "lobbyDesc": "ルーム名を入力して新規作成、または友だちのルーム名で参加できます。",
-    "chatToggle": "チャットの表示切り替え"
+    "chatToggle": "チャットの表示切り替え",
+    "chatLockStateOff": "自動で閉じる：オン",
+    "chatLockStateOn": "自動で閉じる：オフ",
+    "chatLockActionOff": "クリックで固定：マウスを外しても閉じない",
+    "chatLockActionOn": "クリックで解除：マウスを外すと閉じる"
 }

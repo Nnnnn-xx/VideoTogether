@@ -89,5 +89,9 @@
     "nickname_cancel": "取消",
     "lobbyTitle": "一起看片，边看边聊",
     "lobbyDesc": "输入房间名即可开一个新房间，或填朋友的房间号加入。",
-    "chatToggle": "展开或收起聊天"
+    "chatToggle": "展开或收起聊天",
+    "chatLockStateOff": "自动收起已开启",
+    "chatLockStateOn": "自动收起已关闭",
+    "chatLockActionOff": "点击锁定：移出鼠标不收起",
+    "chatLockActionOn": "点击解锁：恢复移出即收起"
 }

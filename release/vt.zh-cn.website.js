@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Together 一起看视频
 // @namespace    https://2gether.video/
-// @version      1793526426
+// @version      1795276881
 // @description  Watch video together 一起看视频
 // @author       maggch@outlook.com
 // @match        *://*/*
@@ -2383,6 +2383,10 @@ async function getAllRoomSummaries() {
         return chatHistoryEl.__vtChatState;
     }
 
+    // 全屏胶囊的悬停展开/收起延迟：太快会闪，太慢会迟钝
+    const HOVER_OPEN_DELAY_MS = 120;
+    const HOVER_CLOSE_DELAY_MS = 220;
+
     function buildChatMessageNode(msg) {
         const msgDiv = document.createElement("div");
         msgDiv.className = `chat-message ${msg.isSelf ? 'self' : 'other'}`;
@@ -2909,7 +2913,8 @@ async function getAllRoomSummaries() {
         background: transparent;
         border: none;
         outline: none;
-        transition: width 0.16s ease, padding 0.16s ease;
+        margin-left: -3px;      /* 同三个按钮：收起时把 flex gap 一并抵掉 */
+        transition: width 0.16s ease, padding 0.16s ease, margin-left 0.16s ease;
     }
 
     .container input[type='text']::placeholder {
@@ -2919,6 +2924,7 @@ async function getAllRoomSummaries() {
     .container input[type='text'].expand {
         width: 130px;
         padding: 0 6px;
+        margin-left: 0;
     }
 
     .container button {
@@ -2968,7 +2974,54 @@ async function getAllRoomSummaries() {
         border-radius: 50%;
         box-shadow: 0 0 0 2px rgba(14, 15, 22, 0.92);
     }
+    /* 小锁平时不占位：展开或已上锁时才滑出来，收起态胶囊保持极简 */
+    .container #lock-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 0;
+        min-width: 0;
+        height: 20px;
+        padding: 0;
+        margin-left: -3px;
+        color: var(--vt-fg-muted);
+        background: transparent;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        /* 收起态必须连边框一起归零：1px transparent 边框仍占 2px，胶囊右缘会留一小块底色 */
+        border-width: 0;
+        transition: opacity 0.16s ease, width 0.16s ease, min-width 0.16s ease,
+                    margin-left 0.16s ease, border-width 0.16s ease,
+                    color 0.18s ease, background 0.18s ease;
+    }
 
+    .container.expanded #lock-btn,
+    .container.locked #lock-btn,
+    .container #lock-btn:focus-visible {
+        width: 20px;
+        min-width: 20px;
+        margin-left: 0;
+        opacity: 1;
+        pointer-events: auto;
+        border-width: 1px;
+    }
+
+    .container #lock-btn:hover {
+        color: var(--vt-fg);
+        background: var(--vt-surface-3);
+    }
+
+    /* 上锁要一眼能看出来，否则小图标分不清开没开 */
+    .container #lock-btn.locked {
+        color: #fbbf24;
+        background: rgba(251, 191, 36, 0.16);
+    }
+
+    .container #lock-btn svg {
+        display: block;
+        fill: currentColor;
+    }
     .container .user-info:focus-visible {
         outline: 2px solid var(--vt-accent);
         outline-offset: 2px;
@@ -2991,18 +3044,22 @@ async function getAllRoomSummaries() {
         opacity: 0;
         overflow: hidden;
         pointer-events: none;
-        transition: opacity 0.16s ease, width 0.16s ease, margin-left 0.16s ease,
+        border-width: 0;
+        transition: opacity 0.16s ease, width 0.16s ease, min-width 0.16s ease,
+                    margin-left 0.16s ease, border-width 0.16s ease,
                     color 0.18s ease, background 0.18s ease;
     }
 
-    /* 只是兜底出口，不该常驻：整条悬停时才从右端滑出来 */
-    .container:hover #close-btn,
+    /* 和锁一起由展开态驱动：同一次状态翻转、同一条曲线，不再分两段 */
+    .container.expanded #close-btn,
+    .container.locked #close-btn,
     .container #close-btn:focus-visible {
         width: 20px;
         min-width: 20px;
         margin-left: 0;
         opacity: 1;
         pointer-events: auto;
+        border-width: 1px;
     }
 
     .container #close-btn:hover {
@@ -3011,9 +3068,33 @@ async function getAllRoomSummaries() {
     }
 
     .container #send-button {
+        width: auto;
+        min-width: 0;
+        max-width: 0;
+        padding: 0;
+        margin-left: -3px;      /* 同 close/lock：收起时把 flex gap 一起抵掉，胶囊不多出空档 */
+        white-space: nowrap;
         color: #fff;
         background: linear-gradient(180deg, var(--vt-accent-hover), var(--vt-accent));
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.30);
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        border-width: 0;
+        transition: max-width 0.16s ease, min-width 0.16s ease, padding 0.16s ease,
+                    margin-left 0.16s ease, border-width 0.16s ease,
+                    opacity 0.16s ease, background 0.18s ease;
+    }
+
+    .container.expanded #send-button {
+        min-width: 26px;
+        /* 够长即可：过渡到自然宽度就停，写死小值会裁掉长语言文案 */
+        max-width: 160px;
+        padding: 0 7px;
+        margin-left: 0;
+        opacity: 1;
+        pointer-events: auto;
+        border-width: 1px;
     }
 
     .container #send-button:hover {
@@ -3092,8 +3173,9 @@ async function getAllRoomSummaries() {
         margin-right: 0;
         color: #ffffff;
         text-align: left;
-        background: linear-gradient(135deg, #4f46e5, #6366f1);
-        border-color: rgba(255, 255, 255, 0.24);
+        /* 和别人的气泡保持同一层玻璃：只染主色，不做实心色块，半透明才不会在画面上砸出一块补丁 */
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.34), rgba(79, 70, 229, 0.24));
+        border-color: rgba(165, 180, 252, 0.24);
         border-bottom-right-radius: 4px;
     }
 
@@ -3175,6 +3257,12 @@ async function getAllRoomSummaries() {
         </span>
         <span id="memberCount">0</span>
     </button>
+    <button id="lock-btn" type="button" aria-pressed="false" aria-label="自动收起已开启" title="点击锁定：移出鼠标不收起">
+        <svg viewBox="0 0 16 16" width="12" height="12" focusable="false" aria-hidden="true">
+            <path d="M4 7.1h8a1.3 1.3 0 0 1 1.3 1.3v4.2A1.3 1.3 0 0 1 12 13.9H4a1.3 1.3 0 0 1-1.3-1.3V8.4A1.3 1.3 0 0 1 4 7.1Zm4 2.1a1.1 1.1 0 0 0-.6 2v1.1h1.2v-1.1a1.1 1.1 0 0 0-.6-2Z"/>
+            <path d="M5.5 7.1V5.7a2.5 2.5 0 0 1 5 0v1.4h-1.3V5.7a1.2 1.2 0 0 0-2.4 0v1.4Z"/>
+        </svg>
+    </button>
     <button id="close-btn" type="button" aria-label="Close">&times;</button>
     <input type="text" placeholder="文字聊天" id="text-input" aria-label="文字聊天" />
     <button id="send-button" type="button">发送</button>
@@ -3188,9 +3276,15 @@ async function getAllRoomSummaries() {
                     let closeBtn = wrapper.getElementById('close-btn');
                     // 默认收起：只留人数按钮，点它才展开输入框和聊天记录
                     let expanded = false;
+                    // 锁：关掉自动收起；上锁后展开态只由胶囊点击切换
+                    const lockBtn = wrapper.getElementById('lock-btn');
+                    // 状态与动作分开：aria-label/aria-pressed 读状态，title 说点了会发生什么
+                    const LOCK_STATE_OFF = "自动收起已开启";
+                    const LOCK_STATE_ON = "自动收起已关闭";
+                    const LOCK_ACTION_OFF = "点击锁定：移出鼠标不收起";
+                    const LOCK_ACTION_ON = "点击解锁：恢复移出即收起";
                     // 收起那一刻的滚动位置，展开时若有未读就还原到这里
                     let collapsedScrollTop = 0;
-                    sendBtn.style.display = 'none';
                     const chatHistoryEl = wrapper.getElementById('chatHistory');
                     // 加载聊天历史
                     if (chatHistoryEl) {
@@ -3210,24 +3304,41 @@ async function getAllRoomSummaries() {
                             // 只渲染最近一页，更早的消息由顶部「加载更多」按需插入
                             if (chatHistoryEl.children.length === 0 && messages.length > 0) {
                                 renderChatHistoryPaged(chatHistoryEl, messages);
+                                // 历史可能比展开晚到：已经展开就补上 show，否则面板空着只剩输入框
+                                if (expanded) {
+                                    chatHistoryEl.classList.add('show');
+                                }
                             }
                             // 默认收起，这里只把内容定位到最新一条，展开时直接用
                             chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
                         }).catch(() => {});
                     }
-                    function expand() {
+                    // expanded 是唯一事实来源：显隐、展开态样式、aria 全部从这里同步
+                    function applyExpandedState() {
+                        msgInput.classList.toggle('expand', expanded);
+                        // 收起态输入框宽度为 0、发送键 max-width 为 0，仍在 Tab 序列里就会被盲打盲发
+                        msgInput.tabIndex = expanded ? 0 : -1;
+                        sendBtn.tabIndex = expanded ? 0 : -1;
+                        container.classList.toggle('expanded', expanded);
+                        if (expandBtn) {
+                            expandBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+                        }
+                        if (!chatHistoryEl) return;
                         if (expanded) {
-                            // 当前是展开状态，切换到收起
-                            sendBtn.style.display = 'none';
-                            msgInput.classList.remove('expand');
-                            if (chatHistoryEl) {
-                                collapsedScrollTop = chatHistoryEl.scrollTop;
-                                chatHistoryEl.classList.remove('show');
+                            if (chatHistoryEl.children.length > 0) {
+                                chatHistoryEl.classList.add('show');
                             }
                         } else {
+                            collapsedScrollTop = chatHistoryEl.scrollTop;
+                            chatHistoryEl.classList.remove('show');
+                        }
+                    }
+
+                    function openPanel() {
+                        if (!expanded) {
                             // 当前是收起状态，切换到展开
-                            sendBtn.style.display = 'inline-block';
-                            msgInput.classList.add("expand");
+                            expanded = true;
+                            applyExpandedState();
                             const viewState = chatHistoryEl ? getChatViewState(chatHistoryEl) : null;
                             const pendingUnread = viewState ? (viewState.unread || 0) : 0;
                             // 收起前贴着底部：说明用户没在翻历史，展开直接落底，不挂提示
@@ -3237,7 +3348,6 @@ async function getAllRoomSummaries() {
                             }
                             expandBtn.classList.remove('has-unread');
                             if (chatHistoryEl && chatHistoryEl.children.length > 0) {
-                                chatHistoryEl.classList.add('show');
                                 if (pinnedToBottom || pendingUnread === 0) {
                                     removeChatNewBadge(chatHistoryEl);
                                     chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
@@ -3277,13 +3387,102 @@ async function getAllRoomSummaries() {
                                 bubblesContainer.innerHTML = '';
                             }
                         }
-                        expanded = !expanded;
-                        if (expandBtn) {
-                            expandBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
+                    }
+
+                    function closePanel() {
+                        if (!expanded) return;
+                        // 先落展开态再交焦点：blur 会同步触发 focusout，反过来写会重入一次收起
+                        expanded = false;
+                        applyExpandedState();
+                        // 收起时输入框宽度归零，焦点必须交出去，否则后续输入会打进看不见的框里
+                        const focused = wrapper.activeElement;
+                        if (focused && focused.blur) {
+                            focused.blur();
                         }
                     }
+
+                    // 悬停/聚焦自动展开、移出/失焦自动收起；上锁后两者都不再触发，只能手动点收起
+                    let expandedLocked = false;
+                    function canAutoCollapse() {
+                        // 锁住后一切的自动收起都关掉，只能手动点胶囊收
+                        if (expandedLocked) return false;
+                        // 正在输入框里打字时也不能因鼠标移开而收起。
+                        // 命中测试必须用 :focus：shadow root 里 document.activeElement 只会给出宿主元素
+                        return !msgInput.matches(':focus');
+                    }
+                    function syncLockAria() {
+                        lockBtn.setAttribute('aria-pressed', expandedLocked ? 'true' : 'false');
+                        lockBtn.setAttribute('aria-label', expandedLocked ? LOCK_STATE_ON : LOCK_STATE_OFF);
+                        lockBtn.title = expandedLocked ? LOCK_ACTION_ON : LOCK_ACTION_OFF;
+                    }
+                    function setLocked(next) {
+                        expandedLocked = next;
+                        lockBtn.classList.toggle('locked', expandedLocked);
+                        // 收起态也要看得见锁，否则锁定后连解锁入口都没了
+                        container.classList.toggle('locked', expandedLocked);
+                        syncLockAria();
+                    }
+
+                    // 初始就是收起态：先跑一次，让 tabIndex / aria 与 CSS 的初始外观对齐
+                    applyExpandedState();
+                    syncLockAria();
+                    // 进出都留一小段延迟：指针从胶囊移进面板、或从面板回胶囊时不会闪一下收起
+                    let hoverTimer = null;
+                    function scheduleOpen() {
+                        clearTimeout(hoverTimer);
+                        hoverTimer = setTimeout(() => {
+                            hoverTimer = null;
+                            // 锁定 = 手动模式：悬停不再抢开，展开只认胶囊点击
+                            if (!expandedLocked) {
+                                openPanel();
+                            }
+                        }, HOVER_OPEN_DELAY_MS);
+                    }
+                    function scheduleClose() {
+                        clearTimeout(hoverTimer);
+                        hoverTimer = setTimeout(() => {
+                            hoverTimer = null;
+                            // 延迟期间指针可能又回来了，也可能刚上锁
+                            if (canAutoCollapse() && !container.matches(':hover')) {
+                                closePanel();
+                            }
+                        }, HOVER_CLOSE_DELAY_MS);
+                    }
+                    function cancelScheduledToggle() {
+                        clearTimeout(hoverTimer);
+                        hoverTimer = null;
+                    }
+
+                    container.addEventListener('mouseenter', scheduleOpen);
+                    container.addEventListener('mouseleave', scheduleClose);
+                    container.addEventListener('focusin', () => {
+                        // 键盘 Tab 进来算明确意图，立刻展开，不等延迟
+                        cancelScheduledToggle();
+                        // 焦点进来同理，锁定时不自动展开，但仍要把排队的收起取消掉
+                        if (!expandedLocked) {
+                            openPanel();
+                        }
+                    });
+                    container.addEventListener('focusout', (e) => {
+                        // 焦点还在条内（按钮之间切换）不算失去焦点
+                        if (container.contains(e.relatedTarget)) return;
+                        cancelScheduledToggle();
+                        if (canAutoCollapse()) {
+                            closePanel();
+                        }
+                    });
+                    lockBtn.addEventListener('click', (e) => {
+                        // 不动容器状态：只有点了才切换锁，锁住时移出鼠标不会收起
+                        e.stopPropagation();
+                        setLocked(!expandedLocked);
+                        // 刚解锁且指针已经离开：把该收的收掉，别让它一直挂着
+                        if (!expandedLocked && !container.matches(':hover')) {
+                            closePanel();
+                        }
+                    });
                     closeBtn.onclick = () => {
                         // 整块移除：500ms 轮询下一拍会重建；display:none 会让它在整个全屏期间都回不来
+                        cancelScheduledToggle();
                         shadowWrapper.remove();
                         this.fullscreenSWrapper = undefined;
                         this.fullscreenWrapper = undefined;
@@ -3293,7 +3492,14 @@ async function getAllRoomSummaries() {
                         }
                         this.syncPanelChatAfterFullscreen();
                     }
-                    wrapper.getElementById('toggle-chat').addEventListener('click', () => expand());
+                    // 点击胶囊即开关：上锁时是唯一方式；未上锁时主要给没有 hover 的触屏兜底
+                    expandBtn.addEventListener('click', () => {
+                        if (expanded) {
+                            closePanel();
+                        } else {
+                            openPanel();
+                        }
+                    });
                     // 悬浮条不做拖拽：拖动时页面会持续重排，卡顿明显；位置固定为左侧居中
                     sendBtn.onclick = async () => {
                         const content = msgInput.value.trim();
@@ -5666,7 +5872,7 @@ async function getAllRoomSummaries() {
 
             this.activatedVideo = undefined;
             this.tempUser = generateTempUserId();
-            this.version = '1793526426';
+            this.version = '1795276881';
             this.isMain = (window.self == window.top);
             this.UserId = undefined;
 

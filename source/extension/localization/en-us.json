@@ -89,5 +89,9 @@
     "nickname_cancel": "Cancel",
     "lobbyTitle": "Watch together, chat live",
     "lobbyDesc": "Type a room name to start one, or enter a friend's room to join.",
-    "chatToggle": "Show or hide chat"
+    "chatToggle": "Show or hide chat",
+    "chatLockStateOff": "Auto-hide is on",
+    "chatLockStateOn": "Auto-hide is off",
+    "chatLockActionOff": "Click to pin open",
+    "chatLockActionOn": "Click to resume auto-hide"
 }

@@ -134,7 +134,8 @@
         background: transparent;
         border: none;
         outline: none;
-        transition: width 0.16s ease, padding 0.16s ease;
+        margin-left: -3px;      /* 同三个按钮：收起时把 flex gap 一并抵掉 */
+        transition: width 0.16s ease, padding 0.16s ease, margin-left 0.16s ease;
     }
 
     .container input[type='text']::placeholder {
@@ -144,6 +145,7 @@
     .container input[type='text'].expand {
         width: 130px;
         padding: 0 6px;
+        margin-left: 0;
     }
 
     .container button {
@@ -193,7 +195,54 @@
         border-radius: 50%;
         box-shadow: 0 0 0 2px rgba(14, 15, 22, 0.92);
     }
+    /* 小锁平时不占位：展开或已上锁时才滑出来，收起态胶囊保持极简 */
+    .container #lock-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 0;
+        min-width: 0;
+        height: 20px;
+        padding: 0;
+        margin-left: -3px;
+        color: var(--vt-fg-muted);
+        background: transparent;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        /* 收起态必须连边框一起归零：1px transparent 边框仍占 2px，胶囊右缘会留一小块底色 */
+        border-width: 0;
+        transition: opacity 0.16s ease, width 0.16s ease, min-width 0.16s ease,
+                    margin-left 0.16s ease, border-width 0.16s ease,
+                    color 0.18s ease, background 0.18s ease;
+    }
 
+    .container.expanded #lock-btn,
+    .container.locked #lock-btn,
+    .container #lock-btn:focus-visible {
+        width: 20px;
+        min-width: 20px;
+        margin-left: 0;
+        opacity: 1;
+        pointer-events: auto;
+        border-width: 1px;
+    }
+
+    .container #lock-btn:hover {
+        color: var(--vt-fg);
+        background: var(--vt-surface-3);
+    }
+
+    /* 上锁要一眼能看出来，否则小图标分不清开没开 */
+    .container #lock-btn.locked {
+        color: #fbbf24;
+        background: rgba(251, 191, 36, 0.16);
+    }
+
+    .container #lock-btn svg {
+        display: block;
+        fill: currentColor;
+    }
     .container .user-info:focus-visible {
         outline: 2px solid var(--vt-accent);
         outline-offset: 2px;
@@ -216,18 +265,22 @@
         opacity: 0;
         overflow: hidden;
         pointer-events: none;
-        transition: opacity 0.16s ease, width 0.16s ease, margin-left 0.16s ease,
+        border-width: 0;
+        transition: opacity 0.16s ease, width 0.16s ease, min-width 0.16s ease,
+                    margin-left 0.16s ease, border-width 0.16s ease,
                     color 0.18s ease, background 0.18s ease;
     }
 
-    /* 只是兜底出口，不该常驻：整条悬停时才从右端滑出来 */
-    .container:hover #close-btn,
+    /* 和锁一起由展开态驱动：同一次状态翻转、同一条曲线，不再分两段 */
+    .container.expanded #close-btn,
+    .container.locked #close-btn,
     .container #close-btn:focus-visible {
         width: 20px;
         min-width: 20px;
         margin-left: 0;
         opacity: 1;
         pointer-events: auto;
+        border-width: 1px;
     }
 
     .container #close-btn:hover {
@@ -236,9 +289,33 @@
     }
 
     .container #send-button {
+        width: auto;
+        min-width: 0;
+        max-width: 0;
+        padding: 0;
+        margin-left: -3px;      /* 同 close/lock：收起时把 flex gap 一起抵掉，胶囊不多出空档 */
+        white-space: nowrap;
         color: #fff;
         background: linear-gradient(180deg, var(--vt-accent-hover), var(--vt-accent));
         box-shadow: 0 2px 8px rgba(0, 0, 0, 0.30);
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        border-width: 0;
+        transition: max-width 0.16s ease, min-width 0.16s ease, padding 0.16s ease,
+                    margin-left 0.16s ease, border-width 0.16s ease,
+                    opacity 0.16s ease, background 0.18s ease;
+    }
+
+    .container.expanded #send-button {
+        min-width: 26px;
+        /* 够长即可：过渡到自然宽度就停，写死小值会裁掉长语言文案 */
+        max-width: 160px;
+        padding: 0 7px;
+        margin-left: 0;
+        opacity: 1;
+        pointer-events: auto;
+        border-width: 1px;
     }
 
     .container #send-button:hover {
@@ -317,8 +394,9 @@
         margin-right: 0;
         color: #ffffff;
         text-align: left;
-        background: linear-gradient(135deg, #4f46e5, #6366f1);
-        border-color: rgba(255, 255, 255, 0.24);
+        /* 和别人的气泡保持同一层玻璃：只染主色，不做实心色块，半透明才不会在画面上砸出一块补丁 */
+        background: linear-gradient(135deg, rgba(99, 102, 241, 0.34), rgba(79, 70, 229, 0.24));
+        border-color: rgba(165, 180, 252, 0.24);
         border-bottom-right-radius: 4px;
     }
 
@@ -399,6 +477,12 @@
             </svg>
         </span>
         <span id="memberCount">0</span>
+    </button>
+    <button id="lock-btn" type="button" aria-pressed="false" aria-label="{$chatLockStateOff$}" title="{$chatLockActionOff$}">
+        <svg viewBox="0 0 16 16" width="12" height="12" focusable="false" aria-hidden="true">
+            <path d="M4 7.1h8a1.3 1.3 0 0 1 1.3 1.3v4.2A1.3 1.3 0 0 1 12 13.9H4a1.3 1.3 0 0 1-1.3-1.3V8.4A1.3 1.3 0 0 1 4 7.1Zm4 2.1a1.1 1.1 0 0 0-.6 2v1.1h1.2v-1.1a1.1 1.1 0 0 0-.6-2Z"/>
+            <path d="M5.5 7.1V5.7a2.5 2.5 0 0 1 5 0v1.4h-1.3V5.7a1.2 1.2 0 0 0-2.4 0v1.4Z"/>
+        </svg>
     </button>
     <button id="close-btn" type="button" aria-label="Close">&times;</button>
     <input type="text" placeholder="{$textMessageInput$}" id="text-input" aria-label="{$textMessageInput$}" />
