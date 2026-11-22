@@ -2370,10 +2370,11 @@ async function getAllRoomSummaries() {
                     let shadowWrapper = document.createElement("div");
                     this.fullscreenSWrapper = shadowWrapper;
                     shadowWrapper.id = "VideoTogetherfullscreenSWrapper";
+                    // 宿主节点已就位，可以挂事件守卫了（键盘挂它自己，滚轮挂 window 捕获）
+                    this.installPanelEventGuard();
                     let wrapper;
                     try {
                         wrapper = AttachShadow(shadowWrapper, { mode: "open" });
-                        wrapper.addEventListener('keydown', (e) => e.stopPropagation());
                         this.fullscreenWrapper = wrapper;
                     } catch (e) { console.error(e); }
                     updateInnnerHTML(wrapper, `{{{ {"": "./html/fullscreen.html","order":100} }}}`);
@@ -2387,6 +2388,8 @@ async function getAllRoomSummaries() {
                     let expanded = false;
                     // 锁：关掉自动收起；上锁后展开态只由胶囊点击切换
                     const lockBtn = wrapper.getElementById('lock-btn');
+                    // 人数文本决定胶囊宽度，量面板宽时要用它的渲染结果当缓存 key
+                    const memberCountEl = wrapper.getElementById('memberCount');
                     // 状态与动作分开：aria-label/aria-pressed 读状态，title 说点了会发生什么
                     const LOCK_STATE_OFF = "{$chatLockStateOff$}";
                     const LOCK_STATE_ON = "{$chatLockStateOn$}";
@@ -2423,11 +2426,50 @@ async function getAllRoomSummaries() {
                         }).catch(() => {});
                     }
                     // expanded 是唯一事实来源：显隐、展开态样式、aria 全部从这里同步
+                    // 展开态下胶囊的终宽是确定的（人数位数、语言、截图缩放都算在里面），
+                    // 面板宽度按「展开后胶囊的终宽」算：量一次缓存起来，key 变了才重量。
+                    // 每次展开都强制同步布局在低端机上会掉帧，人数/语言/窗口宽不变时结果也不会变。
+                    const PANEL_EDGE_INSET = 3;   // 容器 border 1px + padding 2px，左缘贴齐胶囊按钮
+                    const PANEL_MIN_WIDTH = 160;
+                    let panelWidthCache = { key: '', value: 0 };
+
+                    function measureExpandedPanelWidth() {
+                        // key 取「真正决定宽度的渲染文本」，而不是数据源：
+                        // 人数文本一变、胶囊就变宽，key 必须跟着变，否则会命中旧缓存
+                        const key = (memberCountEl.textContent || '') + '|' + window.innerWidth
+                            + '|' + (sendBtn.textContent || '');
+                        if (panelWidthCache.key === key) {
+                            return panelWidthCache.value;
+                        }
+                        const wasExpanded = container.classList.contains('expanded');
+                        // 关掉过渡，让 class 切换立刻反映成终值；同一帧内量完即退，不会闪
+                        container.classList.add('vt-measuring');
+                        container.classList.add('expanded');
+                        const width = container.getBoundingClientRect().width;
+                        if (!wasExpanded) {
+                            container.classList.remove('expanded');
+                        }
+                        container.classList.remove('vt-measuring');
+                        // 宽度取容器宽减内缩量，右缘正好贴到胶囊外缘：上下一模一样长。
+                        // 窄屏时被 innerWidth 上限截短，此时面板比胶囊窄——这是为了不溢出屏幕。
+                        const avail = Math.max(PANEL_MIN_WIDTH, Math.round(width) - PANEL_EDGE_INSET);
+                        const value = Math.min(avail, window.innerWidth - 24);
+                        panelWidthCache = { key, value };
+                        return value;
+                    }
+
                     function applyExpandedState() {
                         msgInput.classList.toggle('expand', expanded);
                         // 收起态输入框宽度为 0、发送键 max-width 为 0，仍在 Tab 序列里就会被盲打盲发
                         msgInput.tabIndex = expanded ? 0 : -1;
                         sendBtn.tabIndex = expanded ? 0 : -1;
+                        if (expanded && chatHistoryEl) {
+                            chatHistoryEl.style.width = measureExpandedPanelWidth() + 'px';
+                        }
+                        if (!expanded && chatHistoryEl) {
+                            // 收起时清掉内联宽度：否则切到窄屏再展开会沿用上一个尺寸
+                            chatHistoryEl.style.removeProperty('width');
+                        }
                         container.classList.toggle('expanded', expanded);
                         if (expandBtn) {
                             expandBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
@@ -2442,6 +2484,15 @@ async function getAllRoomSummaries() {
                             chatHistoryEl.classList.remove('show');
                         }
                     }
+
+                    // 展开态下胶囊宽度会因人数、语言、窗口尺寸而变；面板得跟着走，
+                    // 否则同一屏内人数变了，上面那截就固定成旧尺寸、右缘错开。
+                    // 量宽有缓存，key 不变时这里只是把同一个值写回去，不会触发布局抖动。
+                    this.panelResizeObserver = new ResizeObserver(() => {
+                        if (!expanded || !chatHistoryEl) return;
+                        chatHistoryEl.style.width = measureExpandedPanelWidth() + 'px';
+                    });
+                    this.panelResizeObserver.observe(container);
 
                     function openPanel() {
                         if (!expanded) {
@@ -2592,6 +2643,8 @@ async function getAllRoomSummaries() {
                     closeBtn.onclick = () => {
                         // 整块移除：500ms 轮询下一拍会重建；display:none 会让它在整个全屏期间都回不来
                         cancelScheduledToggle();
+                        this.removePanelEventGuard();
+                        this.panelResizeObserver?.disconnect();
                         shadowWrapper.remove();
                         this.fullscreenSWrapper = undefined;
                         this.fullscreenWrapper = undefined;
@@ -2668,6 +2721,8 @@ async function getAllRoomSummaries() {
                     });
                 } else {
                     if (this.fullscreenSWrapper != undefined) {
+                        this.removePanelEventGuard();
+                        this.panelResizeObserver?.disconnect();
                         this.fullscreenSWrapper.remove();
                         this.fullscreenSWrapper = undefined;
                         this.fullscreenWrapper = undefined;
@@ -3241,6 +3296,40 @@ async function getAllRoomSummaries() {
                 this.textMessageConnectingStatus.innerText = "{$textMessageDisabled$}"
                 show(this.textMessageConnectingStatus);
             }
+        }
+
+        // 全屏聊天条存在期间，条内的鼠标/键盘事件不再外泄给网页播放器。
+        // 键盘挂在「宿主节点冒泡阶段」：事件先到达输入框（Enter 发送要能收到），到这里再断掉向外冒泡。
+        // 挂 window 捕获会把自家输入框的 keyup 一起拦死，聊天就发不出消息。
+        // 滚轮挂在 window 捕获：条内没有 wheel 监听，直接截断最省事，也不影响聊天记录的原生滚动。
+        installPanelEventGuard() {
+            const host = this.fullscreenSWrapper;
+            if (!host || this.panelEventGuard) {
+                return;
+            }
+            const blockKeys = (e) => e.stopPropagation();
+            host.addEventListener('keydown', blockKeys);
+            host.addEventListener('keyup', blockKeys);
+            host.addEventListener('keypress', blockKeys);
+            const blockWheel = (e) => {
+                if (this.fullscreenSWrapper && e.composedPath().includes(this.fullscreenSWrapper)) {
+                    e.stopPropagation();
+                }
+            };
+            window.addEventListener('wheel', blockWheel, { capture: true, passive: true });
+            this.panelEventGuard = { host, blockKeys, blockWheel };
+        }
+
+        removePanelEventGuard() {
+            const guard = this.panelEventGuard;
+            if (!guard) {
+                return;
+            }
+            guard.host.removeEventListener('keydown', guard.blockKeys);
+            guard.host.removeEventListener('keyup', guard.blockKeys);
+            guard.host.removeEventListener('keypress', guard.blockKeys);
+            window.removeEventListener('wheel', guard.blockWheel, { capture: true });
+            this.panelEventGuard = null;
         }
 
         // 全屏期间收发的消息只进了全屏那份视图，面板还停在进入全屏前的旧列表：

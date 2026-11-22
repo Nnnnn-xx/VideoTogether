@@ -52,6 +52,12 @@
         opacity: 1;
     }
 
+    /* 量最终宽度时临时挂上：把过渡关掉，让 class 切换当帧就落到终值 */
+    .container.vt-measuring,
+    .container.vt-measuring * {
+        transition: none !important;
+    }
+
     /* 从条形栏左缘往上堆叠：向右对齐会因宽度大于栏宽而溢出到屏幕外 */
     #bubbles-container {
         position: absolute;
@@ -334,8 +340,11 @@
         display: none;
         position: absolute;
         bottom: 38px;
-        right: 0;
-        width: 248px;
+        /* 左缘贴齐胶囊；宽度由 JS 量出胶囊展开后的终宽后写入，
+           两端对齐、且动画期间不重排，不会出现「先露一块再撑开」 */
+        left: 2px;
+        right: auto;
+        width: min(300px, calc(100vw - 24px));   /* JS 会覆盖；首帧兜底与 JS 上限对齐 */
         max-height: 220px;
         padding: 10px;
         overflow-y: auto;
@@ -351,9 +360,22 @@
         scrollbar-width: thin;
         scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
     }
-
+    /* 宽度已固定，这里只做一次淡入 + 轻微上浮：与胶囊同帧开始、一个动作结束。
+       用 animation 而非 transition，因为 display:none → block 会跳过过渡。 */
     .container #chatHistory.show {
         display: block;
+        animation: vt-chat-reveal 0.16s ease-out both;
+    }
+
+    @keyframes vt-chat-reveal {
+        from {
+            opacity: 0;
+            transform: translateY(4px);
+        }
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
     }
 
     .container #chatHistory::-webkit-scrollbar {
