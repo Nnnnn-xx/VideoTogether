@@ -52,7 +52,7 @@
         opacity: 1;
     }
 
-    /* 量最终宽度时临时挂上：把过渡关掉，让 class 切换当帧就落到终值 */
+    /* 量「展开后终宽」时临时挂上：关掉过渡，让 class 切换当帧就落到终值 */
     .container.vt-measuring,
     .container.vt-measuring * {
         transition: none !important;
@@ -340,11 +340,12 @@
         display: none;
         position: absolute;
         bottom: 38px;
-        /* 左缘贴齐胶囊；宽度由 JS 量出胶囊展开后的终宽后写入，
-           两端对齐、且动画期间不重排，不会出现「先露一块再撑开」 */
-        left: 2px;
-        right: auto;
-        width: min(300px, calc(100vw - 24px));   /* JS 会覆盖；首帧兜底与 JS 上限对齐 */
+        /* 宽度不再由 JS 写死：左右同时吸附容器，面板宽度天然等于胶囊宽度，
+           展开/收起时两者由同一次布局驱动，边缘逐帧咬合，不存在「先露一块再撑开」 */
+        left: 2px;             /* 容器 border 1px + padding 2px，贴齐胶囊按钮左缘 */
+        right: -1px;           /* 越过 padding + border，右缘落到胶囊外缘 */
+        width: auto;
+        overflow-x: hidden;
         max-height: 220px;
         padding: 10px;
         overflow-y: auto;
@@ -360,22 +361,8 @@
         scrollbar-width: thin;
         scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
     }
-    /* 宽度已固定，这里只做一次淡入 + 轻微上浮：与胶囊同帧开始、一个动作结束。
-       用 animation 而非 transition，因为 display:none → block 会跳过过渡。 */
     .container #chatHistory.show {
         display: block;
-        animation: vt-chat-reveal 0.16s ease-out both;
-    }
-
-    @keyframes vt-chat-reveal {
-        from {
-            opacity: 0;
-            transform: translateY(4px);
-        }
-        to {
-            opacity: 1;
-            transform: translateY(0);
-        }
     }
 
     .container #chatHistory::-webkit-scrollbar {
@@ -388,8 +375,11 @@
     }
 
     .container .chat-message {
-        width: fit-content;
-        max-width: 88%;
+        /* 排版宽度用变量而不是固定值：JS 在面板展开落定后按实际内宽算出上限写进来。
+           动画期间它保持不变，所以逐帧不重排；静止时又等于面板内宽的 90%，跟面板等比例。
+           直接写百分比会让每条消息在展开的 160ms 里逐帧重排，那才是「抖」的来源。 */
+        width: max-content;
+        max-width: var(--vt-bubble-max, 232px);
         margin-bottom: 6px;
         padding: 6px 10px;
         font-size: 12px;

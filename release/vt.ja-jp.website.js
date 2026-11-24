@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Together 一起看视频
 // @namespace    https://2gether.video/
-// @version      1795324435
+// @version      1795533262
 // @description  Watch video together 一起看视频
 // @author       maggch@outlook.com
 // @match        *://*/*
@@ -2572,7 +2572,9 @@ async function getAllRoomSummaries() {
         ensureChatScrollHandler(chatHistoryEl);
         // 追加前先判断用户是否就在底部：在底部才跟着滚，否则只提示
         const nearBottom = isNearChatBottom(chatHistoryEl);
-        const visible = chatHistoryEl.offsetParent !== null && chatHistoryEl.clientHeight > 0;
+        // 正在收起的面板不算「看得见」：那 160ms 里它只是还在缩，不该把新消息记成已读
+        const visible = chatHistoryEl.offsetParent !== null && chatHistoryEl.clientHeight > 0
+            && chatHistoryEl.dataset.collapsing !== '1';
         // 一直在底部（或视图本来就没展开）时不该弹提示，只有用户往回翻了才需要
         const pinnedToBottom = state.pinnedToBottom !== false || nearBottom;
         chatHistoryEl.appendChild(buildChatMessageNode(msg));
@@ -2832,7 +2834,7 @@ async function getAllRoomSummaries() {
         opacity: 1;
     }
 
-    /* 量最终宽度时临时挂上：把过渡关掉，让 class 切换当帧就落到终值 */
+    /* 量「展开后终宽」时临时挂上：关掉过渡，让 class 切换当帧就落到终值 */
     .container.vt-measuring,
     .container.vt-measuring * {
         transition: none !important;
@@ -3120,11 +3122,12 @@ async function getAllRoomSummaries() {
         display: none;
         position: absolute;
         bottom: 38px;
-        /* 左缘贴齐胶囊；宽度由 JS 量出胶囊展开后的终宽后写入，
-           两端对齐、且动画期间不重排，不会出现「先露一块再撑开」 */
-        left: 2px;
-        right: auto;
-        width: min(300px, calc(100vw - 24px));   /* JS 会覆盖；首帧兜底与 JS 上限对齐 */
+        /* 宽度不再由 JS 写死：左右同时吸附容器，面板宽度天然等于胶囊宽度，
+           展开/收起时两者由同一次布局驱动，边缘逐帧咬合，不存在「先露一块再撑开」 */
+        left: 2px;             /* 容器 border 1px + padding 2px，贴齐胶囊按钮左缘 */
+        right: -1px;           /* 越过 padding + border，右缘落到胶囊外缘 */
+        width: auto;
+        overflow-x: hidden;
         max-height: 220px;
         padding: 10px;
         overflow-y: auto;
@@ -3140,22 +3143,8 @@ async function getAllRoomSummaries() {
         scrollbar-width: thin;
         scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
     }
-    /* 宽度已固定，这里只做一次淡入 + 轻微上浮：与胶囊同帧开始、一个动作结束。
-       用 animation 而非 transition，因为 display:none → block 会跳过过渡。 */
     .container #chatHistory.show {
         display: block;
-        animation: vt-chat-reveal 0.16s ease-out both;
-    }
-
-    @keyframes vt-chat-reveal {
-        from {
-            opacity: 0;
-            transform: translateY(4px);
-        }
-        to {
-            opacity: 1;
-            transform: translateY(0);
-        }
     }
 
     .container #chatHistory::-webkit-scrollbar {
@@ -3168,8 +3157,11 @@ async function getAllRoomSummaries() {
     }
 
     .container .chat-message {
-        width: fit-content;
-        max-width: 88%;
+        /* 排版宽度用变量而不是固定值：JS 在面板展开落定后按实际内宽算出上限写进来。
+           动画期间它保持不变，所以逐帧不重排；静止时又等于面板内宽的 90%，跟面板等比例。
+           直接写百分比会让每条消息在展开的 160ms 里逐帧重排，那才是「抖」的来源。 */
+        width: max-content;
+        max-width: var(--vt-bubble-max, 232px);
         margin-bottom: 6px;
         padding: 6px 10px;
         font-size: 12px;
@@ -3301,8 +3293,6 @@ async function getAllRoomSummaries() {
                     let expanded = false;
                     // 锁：关掉自动收起；上锁后展开态只由胶囊点击切换
                     const lockBtn = wrapper.getElementById('lock-btn');
-                    // 人数文本决定胶囊宽度，量面板宽时要用它的渲染结果当缓存 key
-                    const memberCountEl = wrapper.getElementById('memberCount');
                     // 状态与动作分开：aria-label/aria-pressed 读状态，title 说点了会发生什么
                     const LOCK_STATE_OFF = "自動で閉じる：オン";
                     const LOCK_STATE_ON = "自動で閉じる：オフ";
@@ -3311,6 +3301,8 @@ async function getAllRoomSummaries() {
                     // 收起那一刻的滚动位置，展开时若有未读就还原到这里
                     let collapsedScrollTop = 0;
                     const chatHistoryEl = wrapper.getElementById('chatHistory');
+                    // 人数文本决定胶囊宽度：算气泡排版宽度时要拿它当缓存 key
+                    const memberCountEl = wrapper.getElementById('memberCount');
                     // 加载聊天历史
                     if (chatHistoryEl) {
                         const roomId = extension.roomName || DEFAULT_ROOM_ID;
@@ -3332,84 +3324,144 @@ async function getAllRoomSummaries() {
                                 // 历史可能比展开晚到：已经展开就补上 show，否则面板空着只剩输入框
                                 if (expanded) {
                                     chatHistoryEl.classList.add('show');
+                                    syncBubbleMaxWidth();
                                 }
                             }
                             // 默认收起，这里只把内容定位到最新一条，展开时直接用
                             chatHistoryEl.scrollTop = chatHistoryEl.scrollHeight;
                         }).catch(() => {});
                     }
-                    // expanded 是唯一事实来源：显隐、展开态样式、aria 全部从这里同步
-                    // 展开态下胶囊的终宽是确定的（人数位数、语言、截图缩放都算在里面），
-                    // 面板宽度按「展开后胶囊的终宽」算：量一次缓存起来，key 变了才重量。
-                    // 每次展开都强制同步布局在低端机上会掉帧，人数/语言/窗口宽不变时结果也不会变。
-                    const PANEL_EDGE_INSET = 3;   // 容器 border 1px + padding 2px，左缘贴齐胶囊按钮
-                    const PANEL_MIN_WIDTH = 160;
-                    let panelWidthCache = { key: '', value: 0 };
-
-                    function measureExpandedPanelWidth() {
-                        // key 取「真正决定宽度的渲染文本」，而不是数据源：
-                        // 人数文本一变、胶囊就变宽，key 必须跟着变，否则会命中旧缓存
-                        const key = (memberCountEl.textContent || '') + '|' + window.innerWidth
-                            + '|' + (sendBtn.textContent || '');
-                        if (panelWidthCache.key === key) {
-                            return panelWidthCache.value;
+                    // 展/收都是同一条 160ms 宽度过渡：收起后要等它缩完再摘面板，
+                    // 点击判断也要等它停稳（见 isPanelAnimating）
+                    const PANEL_ANIM_MS = 160;
+                    let panelHideTimer = null;
+                    function cancelPanelHide() {
+                        if (panelHideTimer !== null) {
+                            clearTimeout(panelHideTimer);
+                            panelHideTimer = null;
                         }
+                    }
+                    // expanded 是唯一事实来源：显隐、展开态样式、aria 全部从这里同步
+                    // 展/收动画期间一律不响应点击：这 160ms 里面板是半开的，用户看到的
+                    // 是个中间态，此时点下去到底想开还是想关，无从判断；等它停稳再点，
+                    // 语义才唯一。悬停展开和点击撞车（按下开、松开合）也就一并消失了。
+                    const reduceMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+                    let panelSettleAt = 0;
+                    let panelAnimToken = 0;
+                    function markPanelAnimating() {
+                        if (reduceMotionQuery.matches) {
+                            // 过渡被压到 0.001ms，锁也必须是 0，否则就是真的吞掉点击
+                            panelSettleAt = 0;
+                            return;
+                        }
+                        // transition 从样式生效的那一帧起走，这里从当下计时会早一帧；
+                        // 先给个粗值兜住，下一帧再对齐真正的起点（宁晚不早）
+                        panelSettleAt = performance.now() + PANEL_ANIM_MS;
+                        const token = ++panelAnimToken;
+                        requestAnimationFrame(() => {
+                            if (token !== panelAnimToken) return;
+                            panelSettleAt = performance.now() + PANEL_ANIM_MS;
+                        });
+                    }
+                    function isPanelAnimating() {
+                        return performance.now() < panelSettleAt;
+                    }
+                    // 气泡排版宽度：面板内宽的 90%，按「展开后」的终宽提前算好。
+                    // 提前算是关键 —— 展开动画期间这个值不动，气泡就不会逐帧重排；
+                    // 而它又等于面板静止时的真实内宽比例，所以不是拍脑袋的固定值。
+                    const PANEL_PADDING_PX = 20;   // #chatHistory 左右 padding 10 + 10
+                    // 呼吸位顺带兜住滚动条：thin 滚动条约 8–11px，16 足够，气泡不会被裁
+                    const BUBBLE_GUTTER_PX = 16;
+                    let bubbleMaxCache = { key: '', value: 0 };
+
+                    function expandedPanelInnerWidth() {
+                        // key 要覆盖所有能改变胶囊宽度的渲染结果：人数文本、发送键文案、窗口宽，
+                        // 以及字体是否加载完（字体换了 offsetWidth 会变、textContent 不变）
+                        const key = (memberCountEl.textContent || '') + '|' + (sendBtn.textContent || '')
+                            + '|' + window.innerWidth + '|' + (document.fonts ? document.fonts.status : '');
+                        if (bubbleMaxCache.key === key) {
+                            return bubbleMaxCache.value;
+                        }
+                        // 临时切到「完整展开态」量一次：只加 .expanded 不够，输入框的 .expand
+                        //（宽度 0 → 130px）也要一起加上；面板本身也要临时 show ——
+                        // display:none 时 clientWidth 恒为 0，而 clientWidth 才是排掉 border
+                        // 与滚动条之后的真实可用宽度，不靠常量去猜滚动条占了几像素。
                         const wasExpanded = container.classList.contains('expanded');
-                        // 关掉过渡，让 class 切换立刻反映成终值；同一帧内量完即退，不会闪
+                        const wasInputExpanded = msgInput.classList.contains('expand');
+                        const wasShown = chatHistoryEl.classList.contains('show');
                         container.classList.add('vt-measuring');
                         container.classList.add('expanded');
-                        const width = container.getBoundingClientRect().width;
+                        msgInput.classList.add('expand');
+                        chatHistoryEl.classList.add('show');
+                        const inner = chatHistoryEl.clientWidth;
+                        chatHistoryEl.classList.toggle('show', wasShown);
                         if (!wasExpanded) {
                             container.classList.remove('expanded');
                         }
+                        if (!wasInputExpanded) {
+                            msgInput.classList.remove('expand');
+                        }
+                        if (!wasExpanded) {
+                            // 两个展开类都摘干净之后再强制一次回流：让浏览器把「最小宽度」记下来，
+                            // 真正展开的 transition 才有正确起点（否则记住的是刚量到的终宽，面板瞬开）
+                            void container.offsetWidth;
+                        }
                         container.classList.remove('vt-measuring');
-                        // 宽度取容器宽减内缩量，右缘正好贴到胶囊外缘：上下一模一样长。
-                        // 窄屏时被 innerWidth 上限截短，此时面板比胶囊窄——这是为了不溢出屏幕。
-                        const avail = Math.max(PANEL_MIN_WIDTH, Math.round(width) - PANEL_EDGE_INSET);
-                        const value = Math.min(avail, window.innerWidth - 24);
-                        panelWidthCache = { key, value };
+                        // clientWidth 已排除 border 与滚动条，这里只再让出面板左右 padding
+                        // 和一点呼吸位；120 是超窄屏下气泡的兜底最小宽
+                        const value = Math.max(120, inner - PANEL_PADDING_PX - BUBBLE_GUTTER_PX);
+                        bubbleMaxCache = { key, value };
                         return value;
                     }
 
+                    function syncBubbleMaxWidth() {
+                        if (!chatHistoryEl) return;
+                        chatHistoryEl.style.setProperty('--vt-bubble-max', expandedPanelInnerWidth() + 'px');
+                    }
                     function applyExpandedState() {
+                        // 先量终宽，再动任何展开类：此刻输入框还是收起宽度，收回后胶囊能回到最小态，
+                        // 真正的展开 transition 才有正确的起点
+                        if (expanded && chatHistoryEl && chatHistoryEl.children.length > 0) {
+                            syncBubbleMaxWidth();
+                        }
                         msgInput.classList.toggle('expand', expanded);
                         // 收起态输入框宽度为 0、发送键 max-width 为 0，仍在 Tab 序列里就会被盲打盲发
                         msgInput.tabIndex = expanded ? 0 : -1;
                         sendBtn.tabIndex = expanded ? 0 : -1;
-                        if (expanded && chatHistoryEl) {
-                            chatHistoryEl.style.width = measureExpandedPanelWidth() + 'px';
-                        }
-                        if (!expanded && chatHistoryEl) {
-                            // 收起时清掉内联宽度：否则切到窄屏再展开会沿用上一个尺寸
-                            chatHistoryEl.style.removeProperty('width');
-                        }
                         container.classList.toggle('expanded', expanded);
                         if (expandBtn) {
                             expandBtn.setAttribute("aria-expanded", expanded ? "true" : "false");
                         }
                         if (!chatHistoryEl) return;
                         if (expanded) {
+                            cancelPanelHide();
+                            delete chatHistoryEl.dataset.collapsing;
                             if (chatHistoryEl.children.length > 0) {
                                 chatHistoryEl.classList.add('show');
                             }
                         } else {
                             collapsedScrollTop = chatHistoryEl.scrollTop;
-                            chatHistoryEl.classList.remove('show');
+                            // 收起时先留着让面板跟着胶囊一起缩，缩完再摘掉 —— 否则上方瞬间消失、
+                            // 下方还在收，看起来又是两段。时长与胶囊的宽度过渡对齐。
+                            if (chatHistoryEl.classList.contains('show')) {
+                                // 标记「正在收起」：这 160ms 内面板还在，但已经不该算作可见。
+                                // 只在这个分支里设：没有 timer 的分支没人负责清它
+                                chatHistoryEl.dataset.collapsing = '1';
+                                cancelPanelHide();
+                                panelHideTimer = setTimeout(() => {
+                                    panelHideTimer = null;
+                                    chatHistoryEl.classList.remove('show');
+                                    delete chatHistoryEl.dataset.collapsing;
+                                }, PANEL_ANIM_MS);
+                            }
                         }
                     }
-
-                    // 展开态下胶囊宽度会因人数、语言、窗口尺寸而变；面板得跟着走，
-                    // 否则同一屏内人数变了，上面那截就固定成旧尺寸、右缘错开。
-                    // 量宽有缓存，key 不变时这里只是把同一个值写回去，不会触发布局抖动。
-                    this.panelResizeObserver = new ResizeObserver(() => {
-                        if (!expanded || !chatHistoryEl) return;
-                        chatHistoryEl.style.width = measureExpandedPanelWidth() + 'px';
-                    });
-                    this.panelResizeObserver.observe(container);
 
                     function openPanel() {
                         if (!expanded) {
                             // 当前是收起状态，切换到展开
+                            // 从这里往后 160ms 是展开动画，期间点击不生效
+                            markPanelAnimating();
                             expanded = true;
                             applyExpandedState();
                             const viewState = chatHistoryEl ? getChatViewState(chatHistoryEl) : null;
@@ -3467,6 +3519,8 @@ async function getAllRoomSummaries() {
                         // 先落展开态再交焦点：blur 会同步触发 focusout，反过来写会重入一次收起
                         expanded = false;
                         applyExpandedState();
+                        // 收起动画开始，期间点击不生效
+                        markPanelAnimating();
                         // 收起时输入框宽度归零，焦点必须交出去，否则后续输入会打进看不见的框里
                         const focused = wrapper.activeElement;
                         if (focused && focused.blur) {
@@ -3494,6 +3548,8 @@ async function getAllRoomSummaries() {
                         // 收起态也要看得见锁，否则锁定后连解锁入口都没了
                         container.classList.toggle('locked', expandedLocked);
                         syncLockAria();
+                        // 锁/关闭按钮的显隐同样走 160ms 宽度过渡，期间的点击一并屏蔽
+                        markPanelAnimating();
                     }
 
                     // 初始就是收起态：先跑一次，让 tabIndex / aria 与 CSS 的初始外观对齐
@@ -3506,7 +3562,7 @@ async function getAllRoomSummaries() {
                         hoverTimer = setTimeout(() => {
                             hoverTimer = null;
                             // 锁定 = 手动模式：悬停不再抢开，展开只认胶囊点击
-                            if (!expandedLocked) {
+                            if (!expandedLocked && !expanded) {
                                 openPanel();
                             }
                         }, HOVER_OPEN_DELAY_MS);
@@ -3528,11 +3584,13 @@ async function getAllRoomSummaries() {
 
                     container.addEventListener('mouseenter', scheduleOpen);
                     container.addEventListener('mouseleave', scheduleClose);
-                    container.addEventListener('focusin', () => {
-                        // 键盘 Tab 进来算明确意图，立刻展开，不等延迟
+                    container.addEventListener('focusin', (e) => {
                         cancelScheduledToggle();
-                        // 焦点进来同理，锁定时不自动展开，但仍要把排队的收起取消掉
-                        if (!expandedLocked) {
+                        // 只有「键盘焦点」才算展开意图。鼠标按下按钮同样会触发 focusin，
+                        // 若在这里展开，一路下来就是：按下展开 → 松开触发 click → 收起，
+                        // 单击一次看到面板闪一下。:focus-visible 正好区分这两者。
+                        const byKeyboard = e.target instanceof Element && e.target.matches(':focus-visible');
+                        if (byKeyboard && !expandedLocked && !expanded) {
                             openPanel();
                         }
                     });
@@ -3556,8 +3614,8 @@ async function getAllRoomSummaries() {
                     closeBtn.onclick = () => {
                         // 整块移除：500ms 轮询下一拍会重建；display:none 会让它在整个全屏期间都回不来
                         cancelScheduledToggle();
+                        cancelPanelHide();
                         this.removePanelEventGuard();
-                        this.panelResizeObserver?.disconnect();
                         shadowWrapper.remove();
                         this.fullscreenSWrapper = undefined;
                         this.fullscreenWrapper = undefined;
@@ -3569,6 +3627,10 @@ async function getAllRoomSummaries() {
                     }
                     // 点击胶囊即开关：上锁时是唯一方式；未上锁时主要给没有 hover 的触屏兜底
                     expandBtn.addEventListener('click', () => {
+                        // 动画进行中不接招：等它完全展开或完全收起，点击语义才唯一。
+                        // 这一条同时解决了「悬停展开后点一下又被收起」的冲突。
+                        cancelScheduledToggle();
+                        if (isPanelAnimating()) return;
                         if (expanded) {
                             closePanel();
                         } else {
@@ -3582,6 +3644,8 @@ async function getAllRoomSummaries() {
                         // Show chat UI immediately when sending
                         if (chatHistoryEl) {
                             chatHistoryEl.classList.add('show');
+                            // 展开时还没有消息就不会算过气泡上限，发第一条时补一次
+                            syncBubbleMaxWidth();
                         }
                         extension.currentSendingMsgId = generateUUID();
                         const nickname = getNickname();
@@ -3604,6 +3668,7 @@ async function getAllRoomSummaries() {
                             // 显示聊天记录区域（仅当展开时）
                             if (expanded) {
                                 chatHistoryEl.classList.add('show');
+                                syncBubbleMaxWidth();
                             }
                         }
 
@@ -3635,7 +3700,6 @@ async function getAllRoomSummaries() {
                 } else {
                     if (this.fullscreenSWrapper != undefined) {
                         this.removePanelEventGuard();
-                        this.panelResizeObserver?.disconnect();
                         this.fullscreenSWrapper.remove();
                         this.fullscreenSWrapper = undefined;
                         this.fullscreenWrapper = undefined;
@@ -5983,7 +6047,7 @@ async function getAllRoomSummaries() {
 
             this.activatedVideo = undefined;
             this.tempUser = generateTempUserId();
-            this.version = '1795324435';
+            this.version = '1795533262';
             this.isMain = (window.self == window.top);
             this.UserId = undefined;
 
