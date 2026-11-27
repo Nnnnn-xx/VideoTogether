@@ -6,3 +6,8 @@ xcuserdata/
 *.zip
 .claude.codegraph/
 __pycache__/
+
+# 本地专属目录,不入库(原为误提交的空 gitlink)
+source/local
+source/setting
+source/website
