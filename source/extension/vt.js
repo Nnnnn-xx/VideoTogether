@@ -2703,9 +2703,18 @@ async function getAllRoomSummaries() {
                         clearTimeout(hoverTimer);
                         hoverTimer = null;
                     }
+                    // 草稿发出去、或者被手删干净之后，指针在条外就没有理由再留着面板。
+                    // mouseleave 只会触发一次，草稿清空不会重来，所以这里补一次判断
+                    function scheduleCollapseIfEmpty() {
+                        if (!msgInput.value.trim() && !expandedLocked && !container.matches(':hover')) {
+                            scheduleClose();
+                        }
+                    }
 
                     container.addEventListener('mouseenter', scheduleOpen);
                     container.addEventListener('mouseleave', scheduleClose);
+                    // 清空草稿（发出去 / 手动删空）时补判一次收起
+                    msgInput.addEventListener('input', scheduleCollapseIfEmpty);
                     container.addEventListener('focusin', (e) => {
                         cancelScheduledToggle();
                         // 只有「键盘焦点」才算展开意图。鼠标按下按钮同样会触发 focusin，
@@ -2809,6 +2818,7 @@ async function getAllRoomSummaries() {
 
                         if (isSelf) {
                             msgInput.value = "";
+                            scheduleCollapseIfEmpty();
                         }
                     }
                     msgInput.addEventListener("keyup", e => {
