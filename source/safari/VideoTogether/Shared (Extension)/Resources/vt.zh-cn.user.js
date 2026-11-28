@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Video Together 一起看视频
 // @namespace    https://2gether.video/
-// @version      1795533262
+// @version      1795874323
 // @description  Watch video together 一起看视频
 // @author       maggch@outlook.com
 // @match        *://*/*
@@ -1054,6 +1054,23 @@
         }
     }
 
+    // 本端发出的消息 id：由真正持有 socket 的那一层记账，回包按 id 认领归属。
+    // 以前判归属靠「谁的 currentSendingMsgId 撞上就算谁的」，可全屏聊天条可能长在子 frame 里、
+    // 消息却由顶层收发，那一层永远撞不上，自己发的消息就被记成了别人的。
+    // 顺带解决连发两条时单槽位被后一条覆盖的问题。
+    const selfMsgIds = new Set();
+    const SELF_MSG_ID_LIMIT = 100;
+    function markSelfMsgId(id) {
+        if (id == undefined || id === null) return;
+        selfMsgIds.add(id);
+        while (selfMsgIds.size > SELF_MSG_ID_LIMIT) {
+            selfMsgIds.delete(selfMsgIds.values().next().value);
+        }
+    }
+    function isSelfMsgId(id) {
+        return id != undefined && selfMsgIds.has(id);
+    }
+
     const WS = {
         _socket: null,
         _lastConnectTime: 0,
@@ -1142,12 +1159,17 @@
                 m3u8ContentCache[data['data'].m3u8Url] = data['data'].content;
             }
             if (data['method'] == 'send_txtmsg' && getEnableTextMessage()) {
-                const isSelf = data['data'].id == extension.currentSendingMsgId;
+                const msgId = data['data'].id;
+                const isSelf = isSelfMsgId(msgId);
                 // TTS 未开启时不提示「修改语音包」，避免被误认为语音消息
                 if (!isSelf && isTtsEnabled()) {
                     popupError("VideoTogether: 有新消息 (<a id='changeVoiceBtn' style='color:inherit' href='#''>修改语音包</a>)");
                 }
-                sendMessageToTop(MessageType.GotTxtMsg, { id: data['data'].id, msg: data['data'].msg });
+                // 历史只在这一层落盘：socket 只有一条，房间名和归属在这里都是确定的。
+                // 各 frame 的回调只负责渲染，否则子 frame 会拿自己的空房间名再存一份。
+                const parsed = parseMessage(data['data'].msg);
+                addMessageToHistory(extension.roomName || DEFAULT_ROOM_ID, parsed.sender, parsed.content, isSelf).catch(() => { });
+                sendMessageToTop(MessageType.GotTxtMsg, { id: msgId, msg: data['data'].msg, self: isSelf });
             }
         },
         getRoom() {
@@ -1195,6 +1217,8 @@
             })
         },
         async sendTextMessage(id, msg) {
+            // 自己发出的 id 在本端记账，回包才能认领「这条是我的」（见 selfMsgIds）
+            markSelfMsgId(id);
             this.send({
                 "method": "send_txtmsg",
                 "data": {
@@ -3533,9 +3557,10 @@ async function getAllRoomSummaries() {
                     function canAutoCollapse() {
                         // 锁住后一切的自动收起都关掉，只能手动点胶囊收
                         if (expandedLocked) return false;
-                        // 正在输入框里打字时也不能因鼠标移开而收起。
-                        // 命中测试必须用 :focus：shadow root 里 document.activeElement 只会给出宿主元素
-                        return !msgInput.matches(':focus');
+                        // 指针离开条就收：输入框里还有焦点也照收（收起时 closePanel 会把焦点交回页面）。
+                        // 例外是草稿没发出去——那时收掉面板，后面敲的字就全落空了
+                        if (msgInput.value.trim()) return false;
+                        return !container.matches(':hover');
                     }
                     function syncLockAria() {
                         lockBtn.setAttribute('aria-pressed', expandedLocked ? 'true' : 'false');
@@ -3654,13 +3679,10 @@ async function getAllRoomSummaries() {
                     }
                     // Save current callback before fullscreen overrides it
                     normalPanelGotTxtMsgCallback = GotTxtMsgCallback;
-                    GotTxtMsgCallback = async (id, msg) => {
+                    GotTxtMsgCallback = async (id, msg, self) => {
                         const parsed = parseMessage(msg);
-                        const roomId = extension.roomName || DEFAULT_ROOM_ID;
-                        const isSelf = id == extension.currentSendingMsgId;
-
-                        // 存储到历史记录
-                        await addMessageToHistory(roomId, parsed.sender, parsed.content, isSelf);
+                        // 归属由 socket 那一层判定后随消息下发：本 frame 可能只是渲染方
+                        const isSelf = self === true;
 
                         // 渲染到 UI
                         if (chatHistoryEl) {
@@ -5063,13 +5085,10 @@ async function getAllRoomSummaries() {
                 }
 
                 // 非全屏模式的 GotTxtMsgCallback
-                GotTxtMsgCallback = async (id, msg) => {
+                GotTxtMsgCallback = async (id, msg, self) => {
                     const parsed = parseMessage(msg);
-                    const roomId = extension.roomName || DEFAULT_ROOM_ID;
-                    const isSelf = id == extension.currentSendingMsgId;
-
-                    // 存储到历史记录
-                    await addMessageToHistory(roomId, parsed.sender, parsed.content, isSelf);
+                    // 归属由 socket 那一层判定后随消息下发（历史的落盘也在那一层）
+                    const isSelf = self === true;
 
                     // 渲染到 UI
                     const chatHistoryEl = select("#chatHistory");
@@ -5555,25 +5574,39 @@ async function getAllRoomSummaries() {
         }
 
         // 全屏聊天条存在期间，条内的鼠标/键盘事件不再外泄给网页播放器。
-        // 键盘挂在「宿主节点冒泡阶段」：事件先到达输入框（Enter 发送要能收到），到这里再断掉向外冒泡。
-        // 挂 window 捕获会把自家输入框的 keyup 一起拦死，聊天就发不出消息。
+        // keydown 必须再挂一层 window 捕获：播放器的快捷键多半在 document/window 的捕获阶段，
+        // 宿主冒泡阶段拦不到（按空格既打字又暂停就是这么漏出去的）。捕获层只断传播、不动默认
+        // 行为，字符照常输入；keyup 仍留在宿主冒泡，Enter 发送才不会被一起拦死。
         // 滚轮挂在 window 捕获：条内没有 wheel 监听，直接截断最省事，也不影响聊天记录的原生滚动。
         installPanelEventGuard() {
             const host = this.fullscreenSWrapper;
-            if (!host || this.panelEventGuard) {
+            if (!host) {
                 return;
             }
+            // 面板重建过时旧守卫还挂在已经摘掉的宿主上：先拆再挂，否则新条一个键都拦不住
+            if (this.panelEventGuard) {
+                if (this.panelEventGuard.host === host) {
+                    return;
+                }
+                this.removePanelEventGuard();
+            }
             const blockKeys = (e) => e.stopPropagation();
+            const blockKeyCapture = (e) => {
+                if (this.fullscreenSWrapper && e.composedPath().includes(this.fullscreenSWrapper)) {
+                    e.stopPropagation();
+                }
+            };
             host.addEventListener('keydown', blockKeys);
             host.addEventListener('keyup', blockKeys);
             host.addEventListener('keypress', blockKeys);
+            window.addEventListener('keydown', blockKeyCapture, { capture: true });
             const blockWheel = (e) => {
                 if (this.fullscreenSWrapper && e.composedPath().includes(this.fullscreenSWrapper)) {
                     e.stopPropagation();
                 }
             };
             window.addEventListener('wheel', blockWheel, { capture: true, passive: true });
-            this.panelEventGuard = { host, blockKeys, blockWheel };
+            this.panelEventGuard = { host, blockKeys, blockKeyCapture, blockWheel };
         }
 
         removePanelEventGuard() {
@@ -5584,6 +5617,7 @@ async function getAllRoomSummaries() {
             guard.host.removeEventListener('keydown', guard.blockKeys);
             guard.host.removeEventListener('keyup', guard.blockKeys);
             guard.host.removeEventListener('keypress', guard.blockKeys);
+            window.removeEventListener('keydown', guard.blockKeyCapture, { capture: true });
             window.removeEventListener('wheel', guard.blockWheel, { capture: true });
             this.panelEventGuard = null;
         }
@@ -6047,7 +6081,7 @@ async function getAllRoomSummaries() {
 
             this.activatedVideo = undefined;
             this.tempUser = generateTempUserId();
-            this.version = '1795533262';
+            this.version = '1795874323';
             this.isMain = (window.self == window.top);
             this.UserId = undefined;
 
@@ -6093,6 +6127,10 @@ async function getAllRoomSummaries() {
                     this.ctxRole = message.data.context.ctxRole;
                     this.ctxMemberCount = message.data.context.ctxMemberCount;
                     this.ctxWsIsOpen = message.data.context.ctxWsIsOpen;
+                    // 房间名只存在于加入房间的那个 frame：子 frame 的全屏聊天要靠它读同一份历史
+                    if (message.data.context.ctxRoomName !== undefined) {
+                        this.roomName = message.data.context.ctxRoomName;
+                    }
                     // sub frame has 2 storage data source, top frame or extension.js in this frame
                     // this 2 data source should be same.
                     window.VideoTogetherStorage = message.data.context.VideoTogetherStorage;
@@ -6459,7 +6497,8 @@ async function getAllRoomSummaries() {
                         timeOffset: this.timeOffset,
                         ctxRole: this.ctxRole,
                         ctxMemberCount: this.ctxMemberCount,
-                        ctxWsIsOpen: this.ctxWsIsOpen
+                        ctxWsIsOpen: this.ctxWsIsOpen,
+                        ctxRoomName: this.roomName
                     }
                 });
                 // console.info("send ", type, iframs[i].contentWindow, data)
@@ -6976,7 +7015,7 @@ async function getAllRoomSummaries() {
                 }
                 case MessageType.GotTxtMsg: {
                     try {
-                        GotTxtMsgCallback(data.id, data.msg);
+                        GotTxtMsgCallback(data.id, data.msg, data.self);
                     } catch { };
                     this.sendMessageToSonWithContext(MessageType.GotTxtMsg, data);
                     break;
