@@ -2853,11 +2853,15 @@ async function getAllRoomSummaries() {
                 let wrapper;
                 try {
                     wrapper = AttachShadow(shadowWrapper, { mode: "open" });
-                    wrapper.addEventListener('keydown', (e) => e.stopPropagation())
+                    // 冒泡层先兜一刀：keydown 还有 window 捕获那层（见 installPanelKeyGuard），
+                    // 这里连 keyup/keypress 一起断掉，页面挂在 document 冒泡上的快捷键也收不到。
+                    // 输入框自己的 keyup（Enter 发送）在目标阶段先跑，不受影响
+                    ['keydown', 'keyup', 'keypress'].forEach(t => wrapper.addEventListener(t, (e) => e.stopPropagation()));
                 } catch (e) { console.error(e); }
 
                 this.shadowWrapper = shadowWrapper;
                 this.wrapper = wrapper;
+                this.installPanelKeyGuard();
                 updateInnnerHTML(wrapper, `{{{ {"": "./html/pannel.html","order":100} }}}`);
                 (document.body || document.documentElement).appendChild(shadowWrapper);
 
@@ -3399,6 +3403,25 @@ async function getAllRoomSummaries() {
                 this.textMessageConnectingStatus.innerText = "{$textMessageDisabled$}"
                 show(this.textMessageConnectingStatus);
             }
+        }
+
+        // 面板内的按键不外泄：页面播放器的快捷键（方向键快进/快退、空格暂停）大多挂在
+        // document/window 的捕获阶段，宿主冒泡阶段拦不到，光标一挪就把播放进度带跑了。
+        // 这里在 window 捕获先截住，只断传播、不 preventDefault —— 字符输入和光标移动
+        // 都是默认行为，不受影响；keyup 也不拦，输入框自己的 Enter 发送照旧。
+        installPanelKeyGuard() {
+            if (this.panelKeyGuard) {
+                return;
+            }
+            const blockPanelKeys = (e) => {
+                const panel = this.shadowWrapper;
+                if (panel && e.composedPath().includes(panel)) {
+                    e.stopPropagation();
+                }
+            };
+            window.addEventListener('keydown', blockPanelKeys, { capture: true });
+            window.addEventListener('keypress', blockPanelKeys, { capture: true });
+            this.panelKeyGuard = blockPanelKeys;
         }
 
         // 全屏聊天条存在期间，条内的鼠标/键盘事件不再外泄给网页播放器。
